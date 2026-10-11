@@ -53,3 +53,25 @@ pub fn clear_cache(state: State<'_, crate::AppState>) -> Result<(), String> {
 fn is_portable(data_dir: &std::path::Path, fallback_dir: &std::path::Path) -> bool {
     data_dir != fallback_dir
 }
+
+/// 切换激活游戏：重开 SQLite 到 lingjian-<gameId>.db（多游戏分库）。
+///
+/// `game_id` 为空/null 切回默认库 lingjian.db（历史单游戏数据）。
+/// 前端切换 profile 时调用；MCP 与既有 commands 经 AppState.cache 自动跟随。
+#[tauri::command]
+pub async fn set_active_game(
+    game_id: Option<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<(), String> {
+    let file_name = match game_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(g) => format!("lingjian-{g}.db"),
+        None => "lingjian.db".to_string(),
+    };
+    let db_path = state.data_dir.join(&file_name);
+    let cache = state.cache.clone();
+    tauri::async_runtime::spawn_blocking(move || cache.reopen(&db_path))
+        .await
+        .map_err(|e| format!("切换数据库任务失败: {e}"))??;
+    log::info!("已切换游戏数据库: {}", file_name);
+    Ok(())
+}

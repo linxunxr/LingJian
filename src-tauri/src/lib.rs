@@ -121,6 +121,7 @@ pub fn run() {
             settings::migrate_api_key,
             commands::mcp::mcp_set_config,
             commands::mcp::mcp_status,
+            storage::set_active_game,
             storage::get_storage_info,
             storage::change_data_dir,
             storage::get_cache_size,

@@ -15,34 +15,67 @@ vi.mock('@tauri-apps/plugin-store', () => ({
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 
-import { isSettingsComplete, loadSettings, saveSettings, settings } from './useSettings'
+import {
+  activeProfile,
+  apiKeyState,
+  getConn,
+  isSettingsComplete,
+  loadSettings,
+  saveApiKey,
+  saveSettings,
+  settings,
+  switchProfile,
+} from './useSettings'
 
 const mockedInvoke = vi.mocked(invoke)
 
 beforeEach(() => {
   storeData.clear()
   mockedInvoke.mockReset()
-  settings.scfUrl = ''
-  settings.apiKey = ''
+  settings.profiles = []
+  settings.activeProfileId = ''
+  apiKeyState.value = ''
 })
 
 describe('loadSettings', () => {
-  it('scfUrl 读 store，apiKey 读钥匙串', async () => {
-    storeData.set('scfUrl', 'http://scf.example')
+  it('profiles 格式：读 profiles + 激活 profile 的钥匙串 key', async () => {
+    storeData.set('profiles', [
+      { id: 'poi', name: '挂机仙途', gameId: '', scfUrl: 'http://poi.example' },
+      { id: 'qitide', name: '灵潮劫', gameId: 'qitide', scfUrl: 'http://qitide.example' },
+    ])
+    storeData.set('activeProfileId', 'qitide')
     mockedInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'migrate_api_key') return { keyringReady: true, migrated: false }
-      if (cmd === 'get_secret' && args?.kind === 'scfApiKey') return 'key-1'
+      if (cmd === 'get_secret' && args?.kind === 'scfApiKey:qitide') return 'key-q'
+      throw new Error(`unexpected command: ${cmd} ${JSON.stringify(args)}`)
+    })
+
+    await loadSettings()
+
+    expect(activeProfile.value.id).toBe('qitide')
+    expect(getConn()).toEqual({ scfUrl: 'http://qitide.example', apiKey: 'key-q', gameId: 'qitide' })
+  })
+
+  it('旧单值格式自动迁移为默认 profile', async () => {
+    storeData.set('scfUrl', 'http://legacy.example')
+    mockedInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'migrate_api_key') return { keyringReady: true, migrated: false }
+      if (cmd === 'get_secret') return 'legacy-key'
       throw new Error(`unexpected command: ${cmd}`)
     })
 
     await loadSettings()
 
-    expect(settings.scfUrl).toBe('http://scf.example')
-    expect(settings.apiKey).toBe('key-1')
-    expect(mockedInvoke).toHaveBeenCalledWith('migrate_api_key')
+    expect(settings.profiles).toHaveLength(1)
+    expect(activeProfile.value.id).toBe('default')
+    expect(activeProfile.value.gameId).toBe('')
+    // 迁移结果已持久化
+    expect(storeData.get('profiles')).toHaveLength(1)
+    expect(storeData.get('activeProfileId')).toBe('default')
+    expect(apiKeyState.value).toBe('legacy-key')
   })
 
-  it('迁移命令失败不阻断加载（明文仍在的场景）', async () => {
+  it('迁移命令失败不阻断加载', async () => {
     storeData.set('scfUrl', 'http://scf.example')
     mockedInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === 'migrate_api_key') throw new Error('keyring unavailable')
@@ -52,11 +85,11 @@ describe('loadSettings', () => {
 
     await loadSettings()
 
-    expect(settings.scfUrl).toBe('http://scf.example')
-    expect(settings.apiKey).toBe('')
+    expect(activeProfile.value.scfUrl).toBe('http://scf.example')
+    expect(apiKeyState.value).toBe('')
   })
 
-  it('缺失的键回退为空串', async () => {
+  it('缺失的键回退为空', async () => {
     mockedInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === 'migrate_api_key') return { keyringReady: false, migrated: false }
       if (cmd === 'get_secret') return ''
@@ -65,47 +98,82 @@ describe('loadSettings', () => {
 
     await loadSettings()
 
-    expect(settings.scfUrl).toBe('')
-    expect(settings.apiKey).toBe('')
+    expect(activeProfile.value.scfUrl).toBe('')
+    expect(apiKeyState.value).toBe('')
   })
 })
 
 describe('saveSettings', () => {
-  it('scfUrl 写 store，apiKey 写钥匙串且 store 不落明文', async () => {
-    settings.scfUrl = 'http://scf.example'
-    settings.apiKey = 'key-2'
+  it('profiles 落 store 且镜像键 scfUrl/activeGameId 同步（MCP 直读）', async () => {
+    settings.profiles = [
+      { id: 'poi', name: '挂机仙途', gameId: '', scfUrl: 'http://a.example' },
+      { id: 'qitide', name: '灵潮劫', gameId: 'qitide', scfUrl: 'http://b.example' },
+    ]
+    settings.activeProfileId = 'qitide'
 
     await saveSettings()
 
-    expect(storeData.get('scfUrl')).toBe('http://scf.example')
+    expect(storeData.get('profiles')).toHaveLength(2)
+    expect(storeData.get('activeProfileId')).toBe('qitide')
+    // 镜像键 = 激活 profile 的连接参数
+    expect(storeData.get('scfUrl')).toBe('http://b.example')
+    expect(storeData.get('activeGameId')).toBe('qitide')
     expect(storeData.has('apiKey')).toBe(false)
-    expect(mockedInvoke).toHaveBeenCalledWith('set_secret', {
-      kind: 'scfApiKey',
-      value: 'key-2',
+  })
+})
+
+describe('switchProfile', () => {
+  it('切换激活：钥匙串镜像覆写 + 后端重开分库', async () => {
+    settings.profiles = [
+      { id: 'poi', name: 'poi', gameId: '', scfUrl: 'http://a.example' },
+      { id: 'qitide', name: 'qi', gameId: 'qitide', scfUrl: 'http://b.example' },
+    ]
+    settings.activeProfileId = 'poi'
+    mockedInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_secret' && args?.kind === 'scfApiKey:qitide') return 'key-q'
+      if (cmd === 'set_secret') return undefined
+      if (cmd === 'set_active_game') return undefined
+      throw new Error(`unexpected command: ${cmd}`)
     })
+
+    await switchProfile('qitide')
+
+    expect(settings.activeProfileId).toBe('qitide')
+    expect(apiKeyState.value).toBe('key-q')
+    // 分库切换命令带了 gameId（空 gameId 传 null 落默认库）
+    expect(mockedInvoke).toHaveBeenCalledWith('set_active_game', { gameId: 'qitide' })
+    // 镜像 key 同步
+    expect(mockedInvoke).toHaveBeenCalledWith('set_secret', { kind: 'scfApiKey', value: 'key-q' })
+    expect(storeData.get('activeGameId')).toBe('qitide')
+  })
+})
+
+describe('saveApiKey', () => {
+  it('激活 profile：真实条目 + 镜像条目双写', async () => {
+    settings.profiles = [{ id: 'poi', name: 'poi', gameId: '', scfUrl: 'http://a' }]
+    settings.activeProfileId = 'poi'
+    mockedInvoke.mockImplementation(async () => undefined)
+
+    await saveApiKey('poi', 'key-x')
+
+    expect(mockedInvoke).toHaveBeenCalledWith('set_secret', { kind: 'scfApiKey:poi', value: 'key-x' })
+    expect(mockedInvoke).toHaveBeenCalledWith('set_secret', { kind: 'scfApiKey', value: 'key-x' })
+    expect(apiKeyState.value).toBe('key-x')
   })
 })
 
 describe('isSettingsComplete', () => {
-  it('任一项为空即未完成', () => {
-    settings.scfUrl = ''
-    settings.apiKey = 'key'
+  it('任一项为空即未完成', async () => {
+    settings.profiles = [{ id: 'poi', name: 'poi', gameId: '', scfUrl: '' }]
+    settings.activeProfileId = 'poi'
+    apiKeyState.value = 'key'
     expect(isSettingsComplete()).toBe(false)
 
-    settings.scfUrl = 'http://scf.example'
-    settings.apiKey = ''
+    settings.profiles[0].scfUrl = 'http://scf.example'
+    apiKeyState.value = ''
     expect(isSettingsComplete()).toBe(false)
-  })
 
-  it('纯空白字符视为未填', () => {
-    settings.scfUrl = '   '
-    settings.apiKey = 'key'
-    expect(isSettingsComplete()).toBe(false)
-  })
-
-  it('两项均非空即完成', () => {
-    settings.scfUrl = 'http://scf.example'
-    settings.apiKey = 'key'
+    apiKeyState.value = 'key'
     expect(isSettingsComplete()).toBe(true)
   })
 })

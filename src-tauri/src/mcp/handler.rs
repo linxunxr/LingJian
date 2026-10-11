@@ -39,15 +39,15 @@ impl LingjianServer {
         self.app.state::<crate::AppState>().cache.clone()
     }
 
-    fn scf_config(&self) -> Result<(String, String), ErrorData> {
-        let (url, key) = super::read_scf_settings(&self.app);
+    fn scf_config(&self) -> Result<(String, String, Option<String>), ErrorData> {
+        let (url, key, game) = super::read_scf_settings(&self.app);
         if url.trim().is_empty() || key.trim().is_empty() {
             return Err(ErrorData::internal_error(
                 "未配置 SCF 端点，请先在灵鉴设置页填写 URL 与 API Key".to_string(),
                 None,
             ));
         }
-        Ok((url, key))
+        Ok((url, key, game))
     }
 
     fn write_allowed(&self) -> Result<(), ErrorData> {
@@ -94,9 +94,9 @@ impl LingjianServer {
         labels: Option<&[String]>,
     ) -> Result<IssueActionResultDto, ErrorData> {
         self.write_allowed()?;
-        let (scf_url, api_key) = self.scf_config()?;
+        let (scf_url, api_key, game_id) = self.scf_config()?;
         let client = self.app.state::<crate::AppState>().client.clone();
-        let r = downloader::act_on_issue(&scf_url, number, action, body, labels, &api_key, &client)
+        let r = downloader::act_on_issue(&scf_url, number, action, body, labels, &api_key, &client, game_id.as_deref())
             .await
             .map_err(|e| ErrorData::internal_error(format!("操作 Issue #{number} 失败: {e}"), None))?;
         Ok(IssueActionResultDto {
@@ -117,11 +117,11 @@ impl LingjianServer {
         fixed_in: &str,
     ) -> Result<IssueActionResultDto, ErrorData> {
         self.write_allowed()?;
-        let (scf_url, api_key) = self.scf_config()?;
+        let (scf_url, api_key, game_id) = self.scf_config()?;
         let client = self.app.state::<crate::AppState>().client.clone();
 
         // 先取当前标签（追加需基于现状，setLabels 是整体替换）
-        let current = downloader::resolve_issue(&scf_url, number, &api_key, &client)
+        let current = downloader::resolve_issue(&scf_url, number, &api_key, &client, game_id.as_deref())
             .await
             .map_err(|e| ErrorData::internal_error(format!("获取 Issue #{number} 现状失败: {e}"), None))?;
         let tag_label = format!("v{}", fixed_in.trim().trim_start_matches('v'));
@@ -148,6 +148,7 @@ impl LingjianServer {
             Some(&new_labels),
             &api_key,
             &client,
+            game_id.as_deref(),
         )
         .await
         {
@@ -159,10 +160,11 @@ impl LingjianServer {
             &scf_url,
             number,
             "comment",
-            Some(&format!("已在挂机仙途 v{} 中标记为已处理", tag_label.trim_start_matches('v'))),
+            Some(&format!("已在游戏 v{} 中标记为已处理", tag_label.trim_start_matches('v'))),
             None,
             &api_key,
             &client,
+            game_id.as_deref(),
         )
         .await
         {
@@ -318,13 +320,13 @@ impl LingjianServer {
             offset,
         ))];
 
-        let (scf_url, api_key) = self.scf_config()?;
+        let (scf_url, api_key, game_id) = self.scf_config()?;
         let app_state = self.app.state::<crate::AppState>();
         let client = app_state.client.clone();
         let cache_dir = app_state.cache_dir.clone();
 
         for key in selected {
-            match downloader::fetch_screenshot_bytes(&scf_url, key, &api_key, &client, &cache_dir)
+            match downloader::fetch_screenshot_bytes(&scf_url, key, &api_key, &client, &cache_dir, game_id.as_deref())
                 .await
             {
                 Ok((bytes, _cached)) => {
@@ -419,7 +421,7 @@ impl LingjianServer {
         &self,
         Parameters(SyncLatestParams { state, download }): Parameters<SyncLatestParams>,
     ) -> Result<Json<SyncResultDto>, ErrorData> {
-        let (scf_url, api_key) = self.scf_config()?;
+        let (scf_url, api_key, game_id) = self.scf_config()?;
         let cache = self.cache();
         let app_state = self.app.state::<crate::AppState>();
         let client = app_state.client.clone();
@@ -432,11 +434,11 @@ impl LingjianServer {
         };
 
         let result = if download.unwrap_or(true) {
-            crate::commands::issue::sync_and_download(st, &scf_url, &api_key, &client, &cache, &cache_dir)
+            crate::commands::issue::sync_and_download(st, &scf_url, &api_key, game_id.as_deref(), &client, &cache, &cache_dir)
                 .await
                 .map_err(|e| ErrorData::internal_error(format!("同步失败: {e}"), None))?
         } else {
-            crate::commands::issue::sync_cache_incremental(&scf_url, &api_key, &client, &cache)
+            crate::commands::issue::sync_cache_incremental(&scf_url, &api_key, &client, &cache, game_id.as_deref())
                 .await
                 .map_err(|e| ErrorData::internal_error(format!("同步缓存失败: {e}"), None))?;
             crate::commands::issue::DownloadMissingResult {

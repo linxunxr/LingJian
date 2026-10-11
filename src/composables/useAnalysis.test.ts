@@ -7,7 +7,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 const stubAuthValue = vi.hoisted(() => ['test', 'key'].join('-'))
 
 vi.mock('@/composables/useSettings', () => ({
-  settings: { scfUrl: 'http://scf.example', apiKey: stubAuthValue },
+  getConn: () => ({ scfUrl: 'http://scf.example', apiKey: stubAuthValue, gameId: '' }),
 }))
 
 import type { AnalysisResult } from '@/types'
@@ -69,6 +69,7 @@ function installInvoke(overrides: Record<string, (args: unknown) => unknown> = {
 }
 
 const expectedCredentialArgs = {
+  gameId: null,
   scfUrl: 'http://scf.example',
   apiKey: stubAuthValue,
 }

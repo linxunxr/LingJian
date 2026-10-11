@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { getVersion } from '@tauri-apps/api/app'
-import { useSettings, saveSettings } from '@/composables/useSettings'
+import { useSettings, saveSettings, saveApiKey, switchProfile } from '@/composables/useSettings'
+import type { GameProfile } from '@/composables/useSettings'
 import UpdateCard from '@/components/UpdateCard.vue'
 import DataCard from '@/components/DataCard.vue'
 import McpCard from '@/components/McpCard.vue'
 
-const { settings, loadSettings } = useSettings()
+const { settings, activeProfile, apiKeyState, loadSettings } = useSettings()
 
 // 应用版本号（来自 Tauri 打包元数据，与首页 / 更新器共用单一数据源）
 const appVersion = ref('')
@@ -20,12 +21,31 @@ const error = ref<string | null>(null)
 const verifyingScf = ref(false)
 const scfResult = ref<{ ok: boolean; msg: string } | null>(null)
 
-async function onSave() {
+/** 当前正在编辑的 profile（默认跟随激活项，可点击其他项查看） */
+const editingId = ref('')
+const editing = computed<GameProfile>(
+  () => settings.profiles.find(p => p.id === editingId.value) ?? activeProfile.value,
+)
+
+/** 编辑中的 API Key 明文（不随 profile 切换回填，避免误改他档） */
+const editingApiKey = ref('')
+
+function selectProfile(id: string) {
+  editingId.value = id
+  editingApiKey.value = ''
+  scfResult.value = null
+}
+
+async function persistProfile() {
   saving.value = true
   saved.value = false
   error.value = null
   try {
     await saveSettings()
+    if (editingApiKey.value.trim()) {
+      await saveApiKey(editing.value.id, editingApiKey.value.trim())
+      editingApiKey.value = ''
+    }
     saved.value = true
     setTimeout(() => (saved.value = false), 2000)
   } catch (e) {
@@ -35,16 +55,48 @@ async function onSave() {
   }
 }
 
+async function addProfile() {
+  const n = settings.profiles.length + 1
+  const used = new Set(settings.profiles.map(p => p.id))
+  let id = `game${n}`
+  for (let i = n; used.has(id); i++) id = `game${i}`
+  settings.profiles.push({ id, name: `游戏 ${n}`, gameId: '', scfUrl: '' })
+  editingId.value = id
+  editingApiKey.value = ''
+  await saveSettings()
+}
+
+async function removeProfile() {
+  if (settings.profiles.length <= 1) return
+  const id = editing.value.id
+  const idx = settings.profiles.findIndex(p => p.id === id)
+  if (idx < 0) return
+  settings.profiles.splice(idx, 1)
+  if (settings.activeProfileId === id) {
+    settings.activeProfileId = settings.profiles[0].id
+    await switchProfile(settings.activeProfileId)
+  }
+  editingId.value = settings.profiles[Math.min(idx, settings.profiles.length - 1)].id
+  await saveSettings()
+}
+
+async function activateEditing() {
+  if (editing.value.id === activeProfile.value.id) return
+  await switchProfile(editing.value.id)
+  editingApiKey.value = ''
+}
+
 async function verifyScf() {
   verifyingScf.value = true
   scfResult.value = null
   try {
+    // 验证前先保存，避免「测试的是旧配置」
+    await persistProfile()
     await invoke('test_scf_endpoint', {
-      scfUrl: settings.scfUrl,
-      apiKey: settings.apiKey,
+      scfUrl: editing.value.scfUrl,
+      apiKey: apiKeyFor(editing.value.id),
+      gameId: editing.value.gameId || null,
     })
-    // 测试通过即说明配置有效，顺手持久化，避免「测试通过但没保存」的半状态
-    await saveSettings()
     scfResult.value = { ok: true, msg: '端点连通，鉴权配置正确（已保存）' }
   } catch (e) {
     scfResult.value = { ok: false, msg: typeof e === 'string' ? e : String(e) }
@@ -53,8 +105,13 @@ async function verifyScf() {
   }
 }
 
+function apiKeyFor(profileId: string): string {
+  return profileId === activeProfile.value.id ? apiKeyState.value : editingApiKey.value
+}
+
 onMounted(async () => {
   await loadSettings()
+  editingId.value = activeProfile.value.id
   appVersion.value = await getVersion()
 })
 </script>
@@ -63,26 +120,67 @@ onMounted(async () => {
   <div class="settings">
     <h2 class="settings-title">设置</h2>
     <p class="settings-hint">
-      API Key 加密存储于系统凭据管理器（钥匙串），SCF URL 存于本机配置文件
+      API Key 加密存储于系统凭据管理器（钥匙串），SCF URL 存于本机配置文件；每个游戏一个连接配置，切换后列表/缓存随游戏分库隔离
     </p>
 
     <section class="card">
-      <h3 class="card-title">SCF 端点</h3>
+      <h3 class="card-title">游戏连接（SCF 多游戏路由）</h3>
+
+      <div class="profile-tabs">
+        <button
+          v-for="p in settings.profiles"
+          :key="p.id"
+          :class="['profile-tab', { active: p.id === editing.id, live: p.id === activeProfile.id }]"
+          @click="selectProfile(p.id)"
+        >
+          {{ p.name || p.id }}
+          <span v-if="p.id === activeProfile.id" class="live-dot" title="当前激活">●</span>
+        </button>
+        <button class="profile-tab add" @click="addProfile">＋ 新增</button>
+      </div>
+
+      <div class="field">
+        <label class="field-label">显示名</label>
+        <input v-model="editing.name" type="text" class="field-input" placeholder="如：灵潮劫" />
+      </div>
+      <div class="field">
+        <label class="field-label">gameId（SCF 路由标识，留空 = 服务端默认游戏）</label>
+        <input v-model="editing.gameId" type="text" class="field-input" placeholder="如：qitide" />
+      </div>
       <div class="field">
         <label class="field-label">URL</label>
-        <input v-model="settings.scfUrl" type="text" class="field-input" placeholder="https://xxxx.tencentscf.com" />
+        <input v-model="editing.scfUrl" type="text" class="field-input" placeholder="https://xxxx.tencentscf.com" />
       </div>
       <div class="field">
         <label class="field-label">API Key</label>
-        <input v-model="settings.apiKey" type="password" class="field-input" placeholder="端点鉴权密钥" />
+        <input
+          v-model="editingApiKey"
+          type="password"
+          class="field-input"
+          :placeholder="editing.id === activeProfile.id && apiKeyState ? '已保存（输入以更换）' : '端点鉴权密钥'"
+        />
         <p class="field-hint">同一个 API Key 同时用于解析 Issue 和下载日志，保存后写入系统凭据管理器</p>
       </div>
       <div class="verify-row">
+        <button
+          v-if="editing.id !== activeProfile.id"
+          class="verify-btn primary"
+          @click="activateEditing"
+        >
+          切换为当前游戏
+        </button>
         <button class="verify-btn" :disabled="verifyingScf" @click="verifyScf">
           {{ verifyingScf ? '测试中...' : '测试下载' }}
         </button>
-        <button class="save-btn" :disabled="saving" @click="onSave">
+        <button class="save-btn" :disabled="saving" @click="persistProfile">
           {{ saving ? '保存中...' : '保存设置' }}
+        </button>
+        <button
+          v-if="settings.profiles.length > 1"
+          class="verify-btn danger"
+          @click="removeProfile"
+        >
+          删除
         </button>
         <span v-if="scfResult" :class="['verify-result', scfResult.ok ? 'ok' : 'fail']">
           {{ scfResult.ok ? '✓' : '✗' }} {{ scfResult.msg }}
@@ -98,7 +196,7 @@ onMounted(async () => {
       <section class="card about">
         <h3 class="card-title">关于</h3>
         <p>灵鉴 LingJian v{{ appVersion }}</p>
-        <p class="muted">Path of Idle Immortals 日志分析工具</p>
+        <p class="muted">多游戏日志分析工具</p>
         <p class="muted">支持 Issue 日志拉取分析与鸿蒙应用本地日志导入</p>
       </section>
 
@@ -164,6 +262,38 @@ onMounted(async () => {
   margin-bottom: 0.875rem;
 }
 
+.profile-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin-bottom: 0.875rem;
+}
+
+.profile-tab {
+  padding: 0.3rem 0.75rem;
+  background-color: var(--color-surface-alt);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.profile-tab.active {
+  color: var(--color-text-bright);
+  border-color: var(--color-primary);
+}
+
+.profile-tab .live-dot {
+  color: var(--color-success);
+  margin-left: 0.25rem;
+  font-size: 0.625rem;
+}
+
+.profile-tab.add {
+  border-style: dashed;
+}
+
 .field {
   margin-bottom: 0.75rem;
 }
@@ -201,10 +331,11 @@ onMounted(async () => {
   color: var(--color-text-muted);
 }
 
-/* 卡片内操作行：次要（测试下载）+ 主要（保存设置）按钮同高并排，右侧留验证/保存结果 */
+/* 卡片内操作行：按钮同高并排，右侧留验证/保存结果 */
 .verify-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.625rem;
   margin-top: 0.625rem;
 }
@@ -227,6 +358,16 @@ onMounted(async () => {
 .verify-btn:hover:not(:disabled) {
   border-color: var(--color-primary);
   color: var(--color-primary);
+}
+
+.verify-btn.primary {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.verify-btn.danger:hover {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
 }
 
 .verify-btn:disabled {

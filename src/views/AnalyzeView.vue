@@ -13,7 +13,7 @@ import LabelDialog from '@/components/LabelDialog.vue'
 import ReportMetaCard from '@/components/ReportMetaCard.vue'
 import { useAnalysis } from '@/composables/useAnalysis'
 import { useIssues } from '@/composables/useIssues'
-import { settings } from '@/composables/useSettings'
+import { getConn } from '../composables/useSettings'
 import { exportReport, type ExportFormat } from '@/composables/useExport'
 import { formatBytes } from '@/utils/format'
 import type { AnalysisResult, IssueInfo, LogEntry, Report, ReportMeta } from '@/types'
@@ -58,12 +58,13 @@ const labelOpen = ref(false)
 /** 加载 issue 真实信息（state/labels），用于操作按钮文案与标签回填 */
 async function loadIssueInfo(number: number) {
   // 配置不完整时静默跳过（与 loadIssues 一致的降级策略）
-  if (!settings.scfUrl.trim() || !settings.apiKey.trim()) return
+  if (!getConn().scfUrl.trim() || !getConn().apiKey.trim()) return
   try {
     issueInfo.value = await invoke<IssueInfo>('fetch_issue_info', {
       number,
-      scfUrl: settings.scfUrl,
-      apiKey: settings.apiKey,
+      scfUrl: getConn().scfUrl,
+      apiKey: getConn().apiKey,
+      gameId: getConn().gameId || null,
     })
   } catch (e) {
     // 拉取失败不阻断分析（仅影响操作按钮文案，回退为默认 open）
@@ -155,7 +156,7 @@ async function loadScreenshots(keys: string[]) {
   screenshotUrls.value = []
   if (!keys.length) return
   // 配置不完整时静默跳过（与 loadIssueInfo 一致的降级策略）
-  if (!settings.scfUrl.trim() || !settings.apiKey.trim()) return
+  if (!getConn().scfUrl.trim() || !getConn().apiKey.trim()) return
 
   const results: string[] = []
   for (const key of keys) {
@@ -163,7 +164,7 @@ async function loadScreenshots(keys: string[]) {
     try {
       const shot = await invoke<{ key: string; dataUrl: string; cached: boolean }>(
         'fetch_screenshot',
-        { key, scfUrl: settings.scfUrl, apiKey: settings.apiKey },
+        { key, scfUrl: getConn().scfUrl, apiKey: getConn().apiKey },
       )
       results.push(shot.dataUrl)
     } catch (e) {

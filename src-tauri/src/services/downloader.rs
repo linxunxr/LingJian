@@ -15,6 +15,22 @@ use crate::services::text_log;
 /// 不用 `resp.json()` 的原因：它内部消费了 body，解码失败时拿不到原文；
 /// 改为先 `bytes()` 取完整响应体再 `serde_json::from_slice`，这样错误信息里
 /// 能直接展示 SCF 实际返回了什么（HTML 错误页 / 降级对象 / 缺字段等）。
+/// 多游戏 URL 路径段：gameId 非空时为 `<gameId>/`（logs/<gameId>/<reportId>.gz），空为历史路径
+fn game_path_seg(game_id: Option<&str>) -> String {
+    match game_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(g) => format!("{g}/"),
+        None => String::new(),
+    }
+}
+
+/// 多游戏 query 后缀：gameId 非空时为 `&game=<gameId>`，空串（调用处已有 ?query 前缀）
+fn game_query_suffix(game_id: Option<&str>) -> String {
+    match game_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(g) => format!("&game={g}"),
+        None => String::new(),
+    }
+}
+
 async fn decode_scf_response<T: serde::de::DeserializeOwned>(
     resp: reqwest::Response,
 ) -> Result<T, String> {
@@ -117,11 +133,13 @@ pub async fn resolve_issue(
     number: u32,
     api_key: &str,
     http: &reqwest::Client,
+    game_id: Option<&str>,
 ) -> Result<IssueInfo, String> {
     let url = format!(
-        "{}/issue/{}",
+        "{}/issue/{}?x=1{}",
         scf_url.trim_end_matches('/'),
-        number
+        number,
+        game_query_suffix(game_id)
     );
     let resp = http
         .get(&url)
@@ -163,12 +181,14 @@ pub async fn list_issues(
     page: u32,
     api_key: &str,
     http: &reqwest::Client,
+    game_id: Option<&str>,
 ) -> Result<IssueList, String> {
     let url = format!(
-        "{}/issues?state={}&page={}",
+        "{}/issues?state={}&page={}{}",
         scf_url.trim_end_matches('/'),
         state,
-        page
+        page,
+        game_query_suffix(game_id)
     );
     let resp = http
         .get(&url)
@@ -212,11 +232,13 @@ pub async fn act_on_issue(
     labels: Option<&[String]>,
     api_key: &str,
     http: &reqwest::Client,
+    game_id: Option<&str>,
 ) -> Result<IssueActionResponse, String> {
     let url = format!(
-        "{}/issue/{}/action",
+        "{}/issue/{}/action?x=1{}",
         scf_url.trim_end_matches('/'),
-        number
+        number,
+        game_query_suffix(game_id)
     );
 
     // 构造请求体：只包含 action + 对应字段（避免传 null）
@@ -273,6 +295,7 @@ pub async fn download(
     api_key: &str,
     http: &reqwest::Client,
     cache_dir: &Path,
+    game_id: Option<&str>,
 ) -> Result<(Vec<LogEntry>, u64), String> {
     // 1. 缓存命中优先（离线分析）
     let gz_path = cache_dir.join(format!("{report_id}.gz"));
@@ -284,7 +307,7 @@ pub async fn download(
     }
 
     // 2. 下载 .gz
-    let url = format!("{}/logs/{}", scf_url.trim_end_matches('/'), report_id);
+    let url = format!("{}/logs/{}{}", scf_url.trim_end_matches('/'), game_path_seg(game_id), report_id);
     let resp = http
         .get(&url)
         .header("X-API-Key", api_key)
@@ -349,6 +372,7 @@ pub async fn fetch_screenshot_bytes(
     api_key: &str,
     http: &reqwest::Client,
     cache_dir: &Path,
+    game_id: Option<&str>,
 ) -> Result<(Vec<u8>, bool), String> {
     let filename = screenshot_filename(key)?;
     let local = cache_dir.join("screenshots").join(filename);
@@ -357,7 +381,7 @@ pub async fn fetch_screenshot_bytes(
         return Ok((bytes, true));
     }
 
-    let url = format!("{}/screenshots/{}", scf_url.trim_end_matches('/'), filename);
+    let url = format!("{}/screenshots/{}{}", scf_url.trim_end_matches('/'), game_path_seg(game_id), filename);
     let resp = http
         .get(&url)
         .header("X-API-Key", api_key)
@@ -397,10 +421,11 @@ pub async fn test_endpoint(
     scf_url: &str,
     api_key: &str,
     http: &reqwest::Client,
+    game_id: Option<&str>,
 ) -> Result<(), String> {
     // 用一个符合 UUID 格式但不存在的 id 测试
     let probe = "00000000-0000-0000-0000-000000000000";
-    let url = format!("{}/logs/{}", scf_url.trim_end_matches('/'), probe);
+    let url = format!("{}/logs/{}{}", scf_url.trim_end_matches('/'), game_path_seg(game_id), probe);
 
     let resp = http
         .get(&url)

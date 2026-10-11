@@ -9,7 +9,7 @@ import type {
   LogFilter,
   Report,
 } from '@/types'
-import { settings } from './useSettings'
+import { getConn } from './useSettings'
 
 type Stage = 'idle' | 'parsing' | 'downloading' | 'analyzing' | 'importing' | 'done'
 
@@ -77,8 +77,9 @@ export async function runAnalysis(input: string): Promise<void> {
       )
       const info = await invoke<IssueInfo>('fetch_issue_info', {
         number: parsed.number,
-        scfUrl: settings.scfUrl,
-        apiKey: settings.apiKey,
+        scfUrl: getConn().scfUrl,
+        apiKey: getConn().apiKey,
+        gameId: getConn().gameId || null,
       })
       state.issue = info
       issueInfo = info
@@ -90,8 +91,9 @@ export async function runAnalysis(input: string): Promise<void> {
     state.stage = 'downloading'
     const downloaded = await invoke<DownloadResult>('download_log', {
       reportId,
-      scfUrl: settings.scfUrl,
-      apiKey: settings.apiKey,
+      scfUrl: getConn().scfUrl,
+      apiKey: getConn().apiKey,
+      gameId: getConn().gameId || null,
       issueMeta: issueInfo
         ? {
             issueNumber: issueInfo.number,

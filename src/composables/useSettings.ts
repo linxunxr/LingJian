@@ -1,10 +1,21 @@
-import { reactive } from 'vue'
+import { reactive, computed } from 'vue'
 import { LazyStore } from '@tauri-apps/plugin-store'
 import { invoke } from '@tauri-apps/api/core'
 
-export interface AppSettings {
+/** 一个游戏连接配置（SCF 多游戏路由的一个 profile） */
+export interface GameProfile {
+  /** 稳定标识（英文/数字/连字符，兼作 keyring kind 后缀与分库文件名） */
+  id: string
+  /** 显示名（如“挂机仙途”“灵潮劫”） */
+  name: string
+  /** SCF 路由的 gameId；空串 = 服务端默认游戏（历史无前缀路径） */
+  gameId: string
   scfUrl: string
-  apiKey: string
+}
+
+export interface AppSettings {
+  profiles: GameProfile[]
+  activeProfileId: string
 }
 
 const STORE_FILE = 'settings.json'
@@ -12,54 +23,143 @@ const store = new LazyStore(STORE_FILE)
 
 /** 全局共享的设置状态（模块级单例） */
 export const settings = reactive<AppSettings>({
-  scfUrl: '',
-  apiKey: '',
+  profiles: [],
+  activeProfileId: '',
 })
+
+/** 激活 profile（无 profile 时返回占位空配置） */
+export const activeProfile = computed<GameProfile>(() => {
+  return (
+    settings.profiles.find(p => p.id === settings.activeProfileId) ?? {
+      id: '',
+      name: '默认',
+      gameId: '',
+      scfUrl: '',
+    }
+  )
+})
+
+/** 激活 profile 的 API Key（响应式缓存，load/switch 时刷新） */
+export const apiKeyState = reactive({ value: '' })
+
+function secretKind(profileId: string): string {
+  return profileId ? `scfApiKey:${profileId}` : 'scfApiKey'
+}
+
+async function readApiKey(profileId: string): Promise<string> {
+  try {
+    const own = await invoke<string>('get_secret', { kind: secretKind(profileId) })
+    if (own) return own
+    // 兼容迁移前：旧 key 只有镜像条目
+    return await invoke<string>('get_secret', { kind: 'scfApiKey' })
+  } catch {
+    return ''
+  }
+}
 
 /**
  * 从持久化存储加载设置到内存（每次调用都刷新，确保读到最新值）。
  *
- * - scfUrl：非敏感，存 tauri-plugin-store（settings.json）
- * - apiKey：敏感凭证，存系统钥匙串（Windows 凭据管理器 /
- *   macOS 钥匙串 / Linux Secret Service）
+ * - profiles/activeProfileId/scfUrl/activeGameId：非敏感，存 settings.json
+ * - 每 profile 的 API Key：敏感凭证，存系统钥匙串（kind=scfApiKey:<profileId>）
  *
- * 历史包袱：apiKey 曾两度换位置——最初就是钥匙串，7 月因旧版
- * keyring 在部分 Windows 环境写入静默失败降级为 settings.json
- * 明文（411d123）；现 keyring 3.x 验证可靠后回迁，load 时顺带
- * 调 migrate_api_key 把老版本留下的明文迁入钥匙串并擦除。
+ * 旧格式迁移：仅有单值 scfUrl（多游戏改造前）时，自动生成默认 profile
+ * （id=default，gameId 空 = 服务端默认游戏），并保留镜像键 scfUrl/activeGameId
+ * 供 MCP 侧直读。apiKey 曾两度换位置的包袱见 git 历史（411d123）。
  */
 export async function loadSettings(): Promise<void> {
   try {
     await invoke('migrate_api_key')
   } catch (e) {
-    // 迁移失败不阻断启动（明文仍在，功能可用），下次启动重试
     console.warn('迁移明文 apiKey 失败:', e)
   }
   try {
-    settings.scfUrl = (await store.get<string>('scfUrl')) ?? ''
-    settings.apiKey = await invoke<string>('get_secret', { kind: 'scfApiKey' })
+    const stored = await store.get<GameProfile[]>('profiles')
+    if (Array.isArray(stored) && stored.length > 0) {
+      settings.profiles = stored
+      settings.activeProfileId = (await store.get<string>('activeProfileId')) ?? stored[0].id
+    } else {
+      // 旧单值格式迁移
+      const legacyUrl = (await store.get<string>('scfUrl')) ?? ''
+      const legacy: GameProfile = { id: 'default', name: '默认游戏', gameId: '', scfUrl: legacyUrl }
+      settings.profiles = [legacy]
+      settings.activeProfileId = legacy.id
+      if (legacyUrl) {
+        await store.set('profiles', settings.profiles)
+        await store.set('activeProfileId', settings.activeProfileId)
+        await store.save()
+      }
+    }
+    apiKeyState.value = await readApiKey(activeProfile.value.id)
   } catch (e) {
     console.warn('加载设置失败:', e)
   }
 }
 
-/** 将当前内存设置持久化（apiKey 走钥匙串，settings.json 不落明文） */
+/** 持久化 profiles 与镜像键（scfUrl/activeGameId 供 MCP 读取） */
 export async function saveSettings(): Promise<void> {
-  await store.set('scfUrl', settings.scfUrl)
+  await store.set('profiles', settings.profiles)
+  await store.set('activeProfileId', settings.activeProfileId)
+  const active = activeProfile.value
+  await store.set('scfUrl', active.scfUrl)
+  await store.set('activeGameId', active.gameId)
+  await store.set('activeProfileIdGame', active.id)
   await store.delete('apiKey').catch(() => {})
   await store.save()
-  await invoke('set_secret', { kind: 'scfApiKey', value: settings.apiKey })
+}
+
+/** 保存指定 profile 的 API Key（真实条目 + 激活时同步镜像） */
+export async function saveApiKey(profileId: string, key: string): Promise<void> {
+  await invoke('set_secret', { kind: secretKind(profileId), value: key })
+  if (profileId === activeProfile.value.id) {
+    apiKeyState.value = key
+    // 镜像条目：MCP/旧 Rust 逻辑直读 scfApiKey
+    await invoke('set_secret', { kind: 'scfApiKey', value: key })
+  }
+}
+
+/**
+ * 切换激活 profile：写镜像键 + 后端重开分库（lingjian-<gameId>.db）。
+ * 调用方（视图层）负责在切换后刷新列表类数据。
+ */
+export async function switchProfile(profileId: string): Promise<void> {
+  const target = settings.profiles.find(p => p.id === profileId)
+  if (!target) return
+  settings.activeProfileId = profileId
+  await saveSettings()
+  apiKeyState.value = await readApiKey(profileId)
+  await invoke('set_secret', { kind: 'scfApiKey', value: apiKeyState.value })
+  await invoke('set_active_game', { gameId: target.gameId || null })
 }
 
 /** 设置是否完整（用于判断能否发起分析） */
 export function isSettingsComplete(): boolean {
   return (
-    settings.scfUrl.trim() !== '' &&
-    settings.apiKey.trim() !== ''
+    activeProfile.value.scfUrl.trim() !== '' &&
+    apiKeyState.value.trim() !== ''
   )
+}
+
+/** 当前连接参数快照（调用 Scf 命令时的统一入口，含 gameId 维度） */
+export function getConn(): { scfUrl: string; apiKey: string; gameId: string } {
+  return {
+    scfUrl: activeProfile.value.scfUrl,
+    apiKey: apiKeyState.value,
+    gameId: activeProfile.value.gameId,
+  }
 }
 
 /** 提供响应式 settings 引用（组合式 API 入口） */
 export function useSettings() {
-  return { settings, loadSettings, saveSettings, isSettingsComplete }
+  return {
+    settings,
+    activeProfile,
+    apiKeyState,
+    getConn,
+    loadSettings,
+    saveSettings,
+    saveApiKey,
+    switchProfile,
+    isSettingsComplete,
+  }
 }

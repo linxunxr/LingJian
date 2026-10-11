@@ -76,18 +76,23 @@ pub fn read_allow_write(app: &tauri::AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-/// SCF 端点配置：scfUrl 取 settings.json；apiKey 取系统钥匙串
-/// （敏感凭证不落明文，见 commands::settings::migrate_api_key）
-pub fn read_scf_settings(app: &tauri::AppHandle) -> (String, String) {
+/// SCF 端点配置：scfUrl/activeGameId 取 settings.json；apiKey 取系统钥匙串
+/// （敏感凭证不落明文，见 commands::settings::migrate_api_key）。
+/// scfUrl 与 activeGameId 是「激活 profile」的镜像键——前端切游戏时同步覆写，
+/// MCP 侧据此始终操作当前激活游戏。
+pub fn read_scf_settings(app: &tauri::AppHandle) -> (String, String, Option<String>) {
     use tauri_plugin_store::StoreExt;
-    let url = app
-        .store("settings.json")
-        .ok()
+    let store = app.store("settings.json").ok();
+    let url = store
+        .as_ref()
         .and_then(|s| s.get("scfUrl").and_then(|v| v.as_str().map(String::from)))
         .unwrap_or_default();
+    let game = store
+        .and_then(|s| s.get("activeGameId").and_then(|v| v.as_str().map(String::from)))
+        .filter(|g| !g.is_empty());
     let key = crate::services::secret::get(crate::services::secret::Secret::ScfApiKey)
         .unwrap_or_default();
-    (url, key)
+    (url, key, game)
 }
 
 /// 停止当前 server（若有）

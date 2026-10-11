@@ -5,7 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 // useSettings 依赖 Tauri plugin-store，mock 掉只保留 settings 对象本体
 vi.mock('./useSettings', async importOriginal => {
   const mod = await importOriginal<typeof import('./useSettings')>()
-  return { ...mod, settings: { scfUrl: 'http://scf.test', apiKey: 'key' } }
+  return { ...mod, getConn: () => ({ scfUrl: 'http://scf.test', apiKey: 'key', gameId: '' }) }
 })
 
 import { actOnIssue, downloadMissing, loadIssues, refreshCounts, resetIssuesState, switchState, useIssues } from './useIssues'

@@ -2,7 +2,7 @@ import { reactive, readonly } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 
 import type { IssueActionResponse, IssueList, IssueListItem } from '@/types'
-import { settings } from './useSettings'
+import { getConn } from './useSettings'
 
 type IssueState = 'open' | 'closed' | 'all'
 
@@ -97,7 +97,7 @@ export async function refreshCounts(): Promise<void> {
  */
 export async function loadIssues(opts?: { refresh?: boolean }): Promise<void> {
   // 配置不完整：静默跳过（首页已有配置提示横幅）
-  if (!settings.scfUrl.trim() || !settings.apiKey.trim()) {
+  if (!getConn().scfUrl.trim() || !getConn().apiKey.trim()) {
     return
   }
   const refresh = opts?.refresh ?? false
@@ -111,8 +111,9 @@ export async function loadIssues(opts?: { refresh?: boolean }): Promise<void> {
       state: state.state,
       page: 1,
       refresh,
-      scfUrl: settings.scfUrl,
-      apiKey: settings.apiKey,
+      scfUrl: getConn().scfUrl,
+      apiKey: getConn().apiKey,
+      gameId: getConn().gameId || null,
     })
     // 防御：SCF 返回异常结构时兜底为空数组，避免 v-for 遍历 undefined 崩溃
     state.issues = Array.isArray(result.issues) ? result.issues : []
@@ -149,8 +150,9 @@ export async function loadMore(): Promise<void> {
     const result = await invoke<IssueList>('list_issues', {
       state: state.state,
       page: nextPage,
-      scfUrl: settings.scfUrl,
-      apiKey: settings.apiKey,
+      scfUrl: getConn().scfUrl,
+      apiKey: getConn().apiKey,
+      gameId: getConn().gameId || null,
     })
     if (Array.isArray(result.issues)) {
       state.issues.push(...result.issues)
@@ -187,8 +189,9 @@ export async function actOnIssue(
       action,
       body: opts?.body,
       labels: opts?.labels,
-      scfUrl: settings.scfUrl,
-      apiKey: settings.apiKey,
+      scfUrl: getConn().scfUrl,
+      apiKey: getConn().apiKey,
+      gameId: getConn().gameId || null,
     })
 
     // 乐观更新本地列表项
@@ -240,7 +243,7 @@ export function resetIssuesState() {
  * 完成后刷新列表与计数。结果摘要写入 downloadResult 供界面提示。
  */
 export async function downloadMissing(): Promise<void> {
-  if (!settings.scfUrl.trim() || !settings.apiKey.trim()) {
+  if (!getConn().scfUrl.trim() || !getConn().apiKey.trim()) {
     state.downloadResult = '未配置 SCF 端点，请先到设置页填写'
     return
   }
@@ -249,8 +252,9 @@ export async function downloadMissing(): Promise<void> {
   try {
     const result = await invoke<DownloadMissingResult>('download_missing_reports', {
       state: state.state,
-      scfUrl: settings.scfUrl,
-      apiKey: settings.apiKey,
+      scfUrl: getConn().scfUrl,
+      apiKey: getConn().apiKey,
+      gameId: getConn().gameId || null,
     })
     const parts = [`新下载 ${result.downloaded} 条`, `已有 ${result.skipped} 条`]
     if (result.failed.length > 0) parts.push(`失败 ${result.failed.length} 条`)

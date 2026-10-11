@@ -30,12 +30,13 @@ pub async fn fetch_issue_info(
     number: u32,
     scf_url: String,
     api_key: String,
+    game_id: Option<String>,
     http: State<'_, crate::AppState>,
 ) -> Result<crate::services::github::IssueInfo, String> {
     if scf_url.trim().is_empty() || api_key.trim().is_empty() {
         return Err("未配置 SCF 端点，请先到设置页填写".to_string());
     }
-    downloader::resolve_issue(&scf_url, number, &api_key, &http.client).await
+    downloader::resolve_issue(&scf_url, number, &api_key, &http.client, game_id.as_deref()).await
 }
 
 /// 单次回源最多同步的远端页数（与前端排行榜 MAX_PAGES 一致，30 条/页 × 50 页 = 1500 条），
@@ -71,13 +72,14 @@ async fn fetch_page_with_warmup(
     page: u32,
     api_key: &str,
     http: &reqwest::Client,
+    game_id: Option<&str>,
 ) -> Result<github::IssueList, String> {
-    match downloader::list_issues(scf_url, state, page, api_key, http).await {
+    match downloader::list_issues(scf_url, state, page, api_key, http, game_id).await {
         Ok(list) => Ok(list),
         Err(first) => {
             // 等待 SCF 预热完成再重试一次；再失败则返回原始错误
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            downloader::list_issues(scf_url, state, page, api_key, http)
+            downloader::list_issues(scf_url, state, page, api_key, http, game_id)
                 .await
                 .map_err(|_| first)
         }
@@ -91,8 +93,9 @@ pub async fn sync_cache_incremental(
     api_key: &str,
     http: &reqwest::Client,
     cache: &Arc<Cache>,
+    game_id: Option<&str>,
 ) -> Result<(), String> {
-    sync_issues_to_cache(scf_url, api_key, http, cache, SyncMode::Incremental).await
+    sync_issues_to_cache(scf_url, api_key, http, cache, SyncMode::Incremental, game_id).await
 }
 
 /// 拉取远端列表并落库。
@@ -109,6 +112,7 @@ async fn sync_issues_to_cache(
     http: &reqwest::Client,
     cache: &Arc<Cache>,
     mode: SyncMode,
+    game_id: Option<&str>,
 ) -> Result<(), String> {
     // 水位线读取走阻塞线程，避免卡住异步运行时
     let watermark = match mode {
@@ -124,7 +128,7 @@ async fn sync_issues_to_cache(
     let mut page = 1u32;
     let mut remote_numbers: Vec<u32> = Vec::new();
     loop {
-        let list = fetch_page_with_warmup(scf_url, "all", page, api_key, http).await?;
+        let list = fetch_page_with_warmup(scf_url, "all", page, api_key, http, game_id).await?;
         let empty = list.issues.is_empty();
         let has_more = list.has_more;
         let items: Vec<github::IssueListItem> = list.issues;
@@ -191,6 +195,7 @@ pub async fn list_issues(
     sync_mode: Option<String>,
     scf_url: String,
     api_key: String,
+    game_id: Option<String>,
     http: State<'_, crate::AppState>,
 ) -> Result<crate::services::github::IssueList, String> {
     if scf_url.trim().is_empty() || api_key.trim().is_empty() {
@@ -243,7 +248,7 @@ pub async fn list_issues(
     // 回源成功后直接回读本地库第 1 页——数据与远端一致（含全量清理效果），
     // 也省掉旧实现里对远端第 1 页的一次重复请求
     if force_refresh {
-        if let Err(e) = sync_issues_to_cache(&scf_url, &api_key, &http.client, &cache, mode).await {
+        if let Err(e) = sync_issues_to_cache(&scf_url, &api_key, &http.client, &cache, mode, game_id.as_deref()).await {
             // 回源失败降级读缓存；缓存也为空时才把错误抛给前端
             let (items, has_more, cached_at) = read_cache(1).await?;
             if items.is_empty() {
@@ -275,7 +280,7 @@ pub async fn list_issues(
     // 否则排行榜这类全量消费者会聚合出空结果
     let (items, has_more, cached_at) = read_cache(1).await?;
     if items.is_empty() {
-        sync_issues_to_cache(&scf_url, &api_key, &http.client, &cache, SyncMode::Incremental)
+        sync_issues_to_cache(&scf_url, &api_key, &http.client, &cache, SyncMode::Incremental, game_id.as_deref())
             .await?;
         let (items, has_more, cached_at) = read_cache(pg).await?;
         return Ok(crate::services::github::IssueList {
@@ -293,9 +298,10 @@ pub async fn list_issues(
     let bg_key = api_key.clone();
     let bg_cache = cache.clone();
     let bg_http = http.client.clone();
+    let bg_game = game_id.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) =
-            sync_issues_to_cache(&bg_sc, &bg_key, &bg_http, &bg_cache, SyncMode::Incremental).await
+            sync_issues_to_cache(&bg_sc, &bg_key, &bg_http, &bg_cache, SyncMode::Incremental, bg_game.as_deref()).await
         {
             log::debug!("后台刷新问题列表失败（缓存保持不变）: {e}");
         }
@@ -324,6 +330,7 @@ pub async fn act_on_issue(
     labels: Option<Vec<String>>,
     scf_url: String,
     api_key: String,
+    game_id: Option<String>,
     http: State<'_, crate::AppState>,
 ) -> Result<crate::services::github::IssueActionResponse, String> {
     if scf_url.trim().is_empty() || api_key.trim().is_empty() {
@@ -337,6 +344,7 @@ pub async fn act_on_issue(
         labels.as_deref(),
         &api_key,
         &http.client,
+        game_id.as_deref(),
     )
     .await?;
 
@@ -393,6 +401,7 @@ pub async fn sync_and_download(
     st: &str,
     scf_url: &str,
     api_key: &str,
+    game_id: Option<&str>,
     client: &reqwest::Client,
     cache: &Arc<Cache>,
     cache_dir: &std::path::Path,
@@ -400,7 +409,7 @@ pub async fn sync_and_download(
     use crate::models::report::Report;
 
     // 先把缓存镜像同步到最新（增量，稳态一页）
-    sync_issues_to_cache(scf_url, api_key, client, cache, SyncMode::Incremental).await?;
+    sync_issues_to_cache(scf_url, api_key, client, cache, SyncMode::Incremental, game_id).await?;
 
     let mut downloaded = 0usize;
     let mut skipped = 0usize;
@@ -434,7 +443,7 @@ pub async fn sync_and_download(
                 continue;
             }
 
-            let info = downloader::resolve_issue(scf_url, item.number, api_key, client)
+            let info = downloader::resolve_issue(scf_url, item.number, api_key, client, game_id)
                 .await
                 .ok();
             let report_id = info
@@ -442,7 +451,7 @@ pub async fn sync_and_download(
                 .map(|i| i.report_id.clone())
                 .unwrap_or_else(|| item.report_id.clone());
 
-            match downloader::download(scf_url, &report_id, api_key, client, cache_dir).await {
+            match downloader::download(scf_url, &report_id, api_key, client, cache_dir, game_id).await {
                 Ok((entries, _size)) => {
                     let now = chrono::Utc::now().to_rfc3339();
                     let report = Report {
@@ -509,6 +518,7 @@ pub async fn download_missing_reports(
     state: Option<String>,
     scf_url: String,
     api_key: String,
+    game_id: Option<String>,
     http: State<'_, crate::AppState>,
 ) -> Result<DownloadMissingResult, String> {
     if scf_url.trim().is_empty() || api_key.trim().is_empty() {
@@ -523,6 +533,7 @@ pub async fn download_missing_reports(
         st,
         &scf_url,
         &api_key,
+        game_id.as_deref(),
         &http.client,
         &http.cache,
         &http.cache_dir,

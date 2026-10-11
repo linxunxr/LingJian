@@ -41,6 +41,7 @@ pub async fn download_log(
     report_id: String,
     scf_url: String,
     api_key: String,
+    game_id: Option<String>,
     issue_meta: Option<IssueMeta>,
     state: State<'_, crate::AppState>,
 ) -> Result<DownloadResult, String> {
@@ -52,8 +53,9 @@ pub async fn download_log(
     let http = state.client.clone();
 
     // 下载 + 解压（IO 密集）
-    let (entries, file_size) = downloader::download(&scf_url, &report_id, &api_key, &http, &cache_dir)
-        .await?;
+    let (entries, file_size) =
+        downloader::download(&scf_url, &report_id, &api_key, &http, &cache_dir, game_id.as_deref())
+            .await?;
     let log_count = entries.len();
 
     // 构造 Report 并落库（DB 调用走 spawn_blocking）
@@ -106,6 +108,7 @@ pub async fn fetch_screenshot(
     key: String,
     scf_url: String,
     api_key: String,
+    game_id: Option<String>,
     state: State<'_, crate::AppState>,
 ) -> Result<ScreenshotPayload, String> {
     if scf_url.trim().is_empty() || api_key.trim().is_empty() {
@@ -115,7 +118,7 @@ pub async fn fetch_screenshot(
     let cache_dir = state.cache_dir.clone();
     let http = state.client.clone();
     let (bytes, cached) =
-        downloader::fetch_screenshot_bytes(&scf_url, &key, &api_key, &http, &cache_dir).await?;
+        downloader::fetch_screenshot_bytes(&scf_url, &key, &api_key, &http, &cache_dir, game_id.as_deref()).await?;
 
     let data_url = format!(
         "data:image/png;base64,{}",

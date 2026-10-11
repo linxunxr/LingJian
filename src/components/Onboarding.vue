@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { useSettings, saveSettings, isSettingsComplete } from '@/composables/useSettings'
 
@@ -8,7 +8,10 @@ const emit = defineEmits<{
   skip: []
 }>()
 
-const { settings } = useSettings()
+const { settings, saveApiKey, apiKeyState } = useSettings()
+
+/** 引导场景操作唯一的（第一个）profile */
+const profile = computed(() => settings.profiles[0] ?? { id: '', name: '', gameId: '', scfUrl: '' })
 
 const step = ref<1 | 2>(1)
 const saving = ref(false)
@@ -23,8 +26,9 @@ async function verifyScf() {
   scfResult.value = null
   try {
     await invoke('test_scf_endpoint', {
-      scfUrl: settings.scfUrl,
-      apiKey: settings.apiKey,
+      scfUrl: profile.value.scfUrl,
+      apiKey: apiKeyState.value,
+      gameId: profile.value.gameId || null,
     })
     scfResult.value = { ok: true, msg: '端点连通，鉴权配置正确' }
   } catch (e) {
@@ -43,6 +47,7 @@ async function finish() {
   error.value = null
   try {
     await saveSettings()
+    if (apiKeyState.value.trim()) await saveApiKey(profile.value.id, apiKeyState.value)
     emit('done')
   } catch (e) {
     error.value = typeof e === 'string' ? e : String(e)
@@ -78,11 +83,11 @@ function skip() {
           填写端点地址和鉴权密钥即可。
         </p>
         <label class="field-label">SCF URL</label>
-        <input v-model="settings.scfUrl" type="text" class="field-input" placeholder="https://xxxx.tencentscf.com" />
+        <input v-model="profile.scfUrl" type="text" class="field-input" placeholder="https://xxxx.tencentscf.com" />
         <label class="field-label">API Key</label>
-        <input v-model="settings.apiKey" type="password" class="field-input" placeholder="端点鉴权密钥" />
+        <input v-model="apiKeyState.value" type="password" class="field-input" placeholder="端点鉴权密钥" />
         <div class="verify-row">
-          <button class="verify-btn" :disabled="verifyingScf || !settings.scfUrl" @click="verifyScf">
+          <button class="verify-btn" :disabled="verifyingScf || !profile.scfUrl" @click="verifyScf">
             {{ verifyingScf ? '测试中...' : '测试下载' }}
           </button>
           <span v-if="scfResult" :class="['verify-result', scfResult.ok ? 'ok' : 'fail']">

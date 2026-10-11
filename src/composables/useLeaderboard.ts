@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { save } from '@tauri-apps/plugin-dialog'
 
 import type { IssueListItem, IssueList } from '@/types'
-import { settings } from './useSettings'
+import { getConn } from './useSettings'
 
 /** 排行榜单行（一名玩家的聚合结果） */
 export interface LeaderboardEntry {
@@ -77,8 +77,9 @@ async function fetchAllIssues(mode: 'incremental' | 'full'): Promise<IssueListIt
       page,
       refresh: page === 1,
       syncMode: page === 1 ? mode : 'incremental',
-      scfUrl: settings.scfUrl,
-      apiKey: settings.apiKey,
+      scfUrl: getConn().scfUrl,
+      apiKey: getConn().apiKey,
+      gameId: getConn().gameId || null,
     })
     if (Array.isArray(result.issues)) all.push(...result.issues)
     // 回源失败降级缓存时记录错误，聚合结束后统一提示（数据可能不完整）
@@ -98,7 +99,7 @@ async function fetchAllIssues(mode: 'incremental' | 'full'): Promise<IssueListIt
  *   并清理远端已删除的条目（同步慢，配 fullSyncing 状态区分按钮文案）
  */
 export async function loadLeaderboard(opts?: { mode?: 'incremental' | 'full' }): Promise<void> {
-  if (!settings.scfUrl.trim() || !settings.apiKey.trim()) {
+  if (!getConn().scfUrl.trim() || !getConn().apiKey.trim()) {
     state.error = '未配置 SCF 端点，请先到设置页填写'
     return
   }

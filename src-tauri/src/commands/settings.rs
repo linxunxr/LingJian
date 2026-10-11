@@ -7,6 +7,7 @@ use crate::services::secret::{self, Secret};
 /// 测试 SCF 下载端点连通性（用探测 id 验证端点可达 + 鉴权配置）
 #[tauri::command]
 pub async fn test_scf_endpoint(
+    game_id: Option<String>,
     scf_url: String,
     api_key: String,
     state: State<'_, crate::AppState>,
@@ -14,7 +15,7 @@ pub async fn test_scf_endpoint(
     if scf_url.trim().is_empty() {
         return Err("请先填写 SCF URL".to_string());
     }
-    downloader::test_endpoint(&scf_url, &api_key, &state.client).await
+    downloader::test_endpoint(&scf_url, &api_key, &state.client, game_id.as_deref()).await
 }
 
 /// 迁移结果（前端据此提示；ApiKeySource 供 UI 说明当前存储位置）

@@ -52,6 +52,33 @@ impl Cache {
         })
     }
 
+    /// 切换到另一个数据库文件（多游戏分库，commands 层零改动）。
+    ///
+    /// 在锁内替换连接并重跑同样的初始化迁移，切换后所有查询自然落到新库；
+    /// 与 [`open`] 共用建库/迁移逻辑，旧库由调用方决定是否保留。
+    pub fn reopen(&self, db_path: &Path) -> Result<(), String> {
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建数据目录失败: {e}"))?;
+        }
+        let conn = Connection::open(db_path)
+            .map_err(|e| format!("打开数据库失败: {e}"))?;
+        let sql = include_str!("../../migrations/001_init.sql");
+        conn.execute_batch(sql)
+            .map_err(|e| format!("初始化数据库失败: {e}"))?;
+        let issue_list_sql = include_str!("../../migrations/002_issue_list.sql");
+        conn.execute_batch(issue_list_sql)
+            .map_err(|e| format!("初始化 issue_list 失败: {e}"))?;
+        if let Err(e) = conn.execute_batch("ALTER TABLE reports ADD COLUMN app_name TEXT;") {
+            log::debug!("跳过 app_name 迁移（列已存在）: {e}");
+        }
+        if let Err(e) = conn.execute_batch("ALTER TABLE reports ADD COLUMN screenshot_keys TEXT;") {
+            log::debug!("跳过 screenshot_keys 迁移（列已存在）: {e}");
+        }
+        let mut guard = self.conn.lock().map_err(|e| format!("数据库锁失败: {e}"))?;
+        *guard = conn;
+        Ok(())
+    }
+
     /// 写入一条上报记录及其日志（已存在则覆盖）
     pub fn save_report(&self, report: &Report, entries: &[LogEntry]) -> Result<(), String> {
         let mut conn = self.conn.lock().map_err(|e| format!("数据库锁失败: {e}"))?;
