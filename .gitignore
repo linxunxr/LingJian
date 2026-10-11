@@ -20,3 +20,4 @@ src-tauri/gen/
 .playwright-mcp/
 __pycache__/
 .mimosa/
+.zcode/
