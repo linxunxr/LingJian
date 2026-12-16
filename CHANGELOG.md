@@ -9,7 +9,7 @@
 ## v0.5.7 - 2026-10-11
 
 ### 新增
-- **多游戏支持（SCF 多游戏路由对接）**：设置页改为游戏连接配置管理——每个游戏一个 profile（显示名 / gameId / SCF URL / API Key），tab 切换编辑、一键激活。激活切换时：SQLite 重开到 `lingjian-<gameId>.db` 分库（多游戏 Issue 编号天然撞车，缓存/报告/排行榜全部分库隔离），钥匙串与 settings.json 的镜像键同步覆写（MCP 工具自动跟随当前游戏）。旧单值配置首次启动自动迁移为「默认游戏」profile，行为与升级前完全一致
+- **多游戏支持（SCF 多游戏路由对接）**：设置页改为游戏连接配置管理——每个游戏一个 profile（显示名 / gameId / SCF URL / API Key），tab 切换编辑、一键激活。激活切换时：SQLite 重开到 `lingjian-<gameId>.db` 分库（多游戏 Issue 编号天然撞车，缓存/报告/排行榜全部分库隔离），钥匙串与 settings.json 的镜像键同步覆写（MCP 工具自动跟随当前游戏）；重启后同样按激活 profile 直接打开对应分库。旧单值配置首次启动自动迁移为「默认游戏」profile，行为与升级前完全一致
 - **MCP/命令链路 gameId 透传**：列表/详情/写操作/日志截图下载全链路按 gameId 路由（`/logs/<gameId>/<reportId>`、`?game=`），per-profile API Key（钥匙串条目 `scf_api_key:<profileId>`）
 
 ---

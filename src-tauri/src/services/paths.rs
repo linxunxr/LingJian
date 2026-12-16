@@ -78,6 +78,18 @@ pub fn change_data_dir(fallback_dir: &Path, new_dir: &Path) -> Result<PathBuf, S
     Ok(new_dir.to_path_buf())
 }
 
+/// 按 gameId 得到 SQLite 分库文件名：空（None / 空串 / 纯空白）为历史单游戏库
+/// `lingjian.db`，否则 `lingjian-<gameId>.db`。
+///
+/// 启动初始化与切换游戏（set_active_game）共用，保证两处对同一个 gameId
+/// 落到同一个文件——否则切过去、重启回来会打开不同的库。
+pub fn db_file_name(game_id: Option<&str>) -> String {
+    match game_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(g) => format!("lingjian-{g}.db"),
+        None => "lingjian.db".to_string(),
+    }
+}
+
 /// exe 同级目录下的 data 子目录
 fn exe_sibling_data_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -294,6 +306,18 @@ mod tests {
         assert_eq!(result, new);
         assert!(new.join("lingjian.db").exists());
         assert!(new.join("cache").join("abc.gz").exists());
+    }
+
+    #[test]
+    fn db_file_name_follows_game_id() {
+        // 空 gameId（历史单游戏 / 默认 profile）落到 lingjian.db
+        assert_eq!(db_file_name(None), "lingjian.db");
+        assert_eq!(db_file_name(Some("")), "lingjian.db");
+        assert_eq!(db_file_name(Some("   ")), "lingjian.db");
+        // 非空 gameId 落到独立分库；首尾空白与切换游戏时同样被忽略，
+        // 保证启动打开的库与 set_active_game 切到的库是同一个
+        assert_eq!(db_file_name(Some("qitide")), "lingjian-qitide.db");
+        assert_eq!(db_file_name(Some(" qitide ")), "lingjian-qitide.db");
     }
 
     #[test]

@@ -46,7 +46,11 @@ fn init_state(app: &tauri::App) -> Result<AppState, String> {
     std::fs::create_dir_all(&cache_dir)
         .map_err(|e| format!("无法创建缓存目录（{}）：{e}", cache_dir.display()))?;
 
-    let db_path = data_dir.join("lingjian.db");
+    // 按激活 profile 打开对应分库。镜像键 activeGameId 由前端切游戏时写入；
+    // 不能在这里固定开默认库再等前端切——MCP server 在本函数返回后随即启动，
+    // 那段窗口里进来的请求会落到错误的库。
+    let game_id = mcp::read_active_game_id(app.handle());
+    let db_path = data_dir.join(paths::db_file_name(game_id.as_deref()));
     let cache = Cache::open(&db_path)
         .map_err(|e| format!("无法打开数据库（{}）：{e}", db_path.display()))?;
 

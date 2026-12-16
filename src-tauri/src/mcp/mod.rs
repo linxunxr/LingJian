@@ -82,17 +82,26 @@ pub fn read_allow_write(app: &tauri::AppHandle) -> bool {
 /// MCP 侧据此始终操作当前激活游戏。
 pub fn read_scf_settings(app: &tauri::AppHandle) -> (String, String, Option<String>) {
     use tauri_plugin_store::StoreExt;
-    let store = app.store("settings.json").ok();
-    let url = store
-        .as_ref()
+    let url = app
+        .store("settings.json")
+        .ok()
         .and_then(|s| s.get("scfUrl").and_then(|v| v.as_str().map(String::from)))
         .unwrap_or_default();
-    let game = store
-        .and_then(|s| s.get("activeGameId").and_then(|v| v.as_str().map(String::from)))
-        .filter(|g| !g.is_empty());
     let key = crate::services::secret::get(crate::services::secret::Secret::ScfApiKey)
         .unwrap_or_default();
-    (url, key, game)
+    (url, key, read_active_game_id(app))
+}
+
+/// 激活游戏的 gameId：settings.json 的 activeGameId 镜像键，缺省或空串为 None。
+///
+/// 前端切游戏时覆写该键（useSettings::saveSettings）。除 MCP 的请求路由外，
+/// 启动初始化也靠它决定打开哪个分库——否则重启后会退回默认库 lingjian.db。
+pub fn read_active_game_id(app: &tauri::AppHandle) -> Option<String> {
+    use tauri_plugin_store::StoreExt;
+    app.store("settings.json")
+        .ok()
+        .and_then(|s| s.get("activeGameId").and_then(|v| v.as_str().map(String::from)))
+        .filter(|g| !g.is_empty())
 }
 
 /// 停止当前 server（若有）
