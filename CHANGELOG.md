@@ -14,6 +14,9 @@
 - **多游戏支持（SCF 多游戏路由对接）**：设置页改为游戏连接配置管理——每个游戏一个 profile（显示名 / gameId / SCF URL / API Key），tab 切换编辑、一键激活。激活切换时：SQLite 重开到 `lingjian-<gameId>.db` 分库（多游戏 Issue 编号天然撞车，缓存/报告/排行榜全部分库隔离），钥匙串与 settings.json 的镜像键同步覆写（MCP 工具自动跟随当前游戏）；重启后同样按激活 profile 直接打开对应分库。旧单值配置首次启动自动迁移为「默认游戏」profile，行为与升级前完全一致
 - **MCP/命令链路 gameId 透传**：列表/详情/写操作/日志截图下载全链路按 gameId 路由（`/logs/<gameId>/<reportId>`、`?game=`），per-profile API Key（钥匙串条目 `scf_api_key:<profileId>`）
 
+### 安全
+- **启用内容安全策略（CSP）**：应用此前未配置 CSP，而更新说明（`latest.json` 的 `notes` 字段，更新清单本身不带签名）是经 `v-html` 渲染的，一旦被篡改就能在应用内执行脚本，并调用全部本地命令（读取已保存的 API Key、任意路径写文件等）。现禁止内联脚本与内联事件处理器，只放行应用自身资源、IPC 通道、反馈截图的 data URL 与界面字体；界面与功能不变
+
 ---
 
 ## v0.5.6 - 2026-10-05
