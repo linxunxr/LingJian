@@ -128,7 +128,7 @@ onActivated(() => {
   >
     <section class="hero">
       <h2 class="hero-title">灵鉴 <span class="version">v{{ appVersion }}</span></h2>
-      <p class="hero-desc">Path of Idle Immortals 日志分析工具 · 支持导入鸿蒙应用本地日志</p>
+      <p class="hero-desc">多游戏日志分析工具 · 支持导入鸿蒙应用本地日志</p>
     </section>
 
     <section class="search">
