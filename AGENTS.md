@@ -51,7 +51,7 @@ cargo clippy --lib -- -D warnings  # Rust 静态检查，CI 同参数
 cargo fmt --check                  # Rust 格式检查，CI 同参数
 ```
 
-提交前把后三项与 `cargo test --lib`、`npm test` 都跑一遍；clippy 在 CI 里是警告即失败，本机 `cargo clippy --lib` 有输出就过不了。
+提交前把后三项与 `cargo test --lib`、`npm test` 都跑一遍；clippy 在 CI 里是警告即失败，本机 `cargo clippy --lib` 有输出就过不了。不要用 `cargo clean -p lingjian` 省空间——这个仓库只有一个包，它会连依赖产物一起清掉整个 `target`（27 GiB），只能全量重编。
 
 ## 注意事项
 
@@ -89,7 +89,9 @@ src-tauri/target/release/lingjian.exe  # 直接运行即是生产模式
 仅绑定 127.0.0.1；靠 rmcp 的 Host 白名单（防 DNS 重绑定）与拒绝带 Origin 的请求把调用方收敛到本机进程。没有逐请求鉴权，本机其他进程可以调用——要改访问限制，先读 `src-tauri/src/mcp/mod.rs` 里 `start` 函数前的注释。
 
 ### 运行期验证用隔离实例
-直接运行构建产物会读写本机正式的配置与数据目录。验证时用 `--config` 指向一份只含 `{"identifier": "com.lingjian.app.dev"}` 的 JSON 文件覆盖应用标识，并在该标识的系统数据目录（Windows 为 `%APPDATA%\com.lingjian.app.dev\`）下放一个 `data_dir.txt`，内容是要用的临时数据目录路径；经 WebView2 远程调试口跑 CDP 探针。系统钥匙串不隔离，不要触发 `switchProfile`。结束进程按可执行路径过滤，不要按进程名——本机常驻着安装版；它还占着 MCP 的 3920 端口，隔离实例要换端口。
+直接运行构建产物会读写本机正式的配置与数据目录。验证时在**构建期**覆盖应用标识：`--config` 是 `tauri build` 的参数而不是 exe 的运行参数，用 `npm run tauri build -- --no-bundle --config <只含 {"identifier": "com.lingjian.app.dev"} 的 JSON>` 构建并 `grep -a com.lingjian.app.dev` 确认标识已编入；验证完用不带 `--config` 的同一条命令重建回来。然后在该标识的系统数据目录（Windows 为 `%APPDATA%\com.lingjian.app.dev\`）下放 `data_dir.txt`（内容是要用的临时数据目录路径）与 `settings.json` 种子（profiles、activeGameId、mcpPort 等）；启动前设 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`，经调试口在 `http://tauri.localhost/` 页面里用 `window.__TAURI_INTERNALS__.invoke(...)` 跑探针。
+
+系统钥匙串不隔离：界面上的切换游戏（`switchProfile`）会往真实钥匙串写镜像键，别触发；种子 `settings.json` 里不要放明文 `apiKey`（启动时的 `migrate_api_key` 会把它写进钥匙串），直接调后端的 `set_active_game` 只重开分库、不碰钥匙串。结束进程按可执行路径过滤，不要按进程名——本机常驻着安装版；它还占着 MCP 的 3920 端口，隔离实例要在种子里换端口（如 3921）。
 
 ### 发布前
 版本号五处一致：`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`package-lock.json`。CHANGELOG 的版本标题保留 `vX.Y.Z`，CI 按版本号提取更新说明。发布链路的其余细节见 `docs/发布与自动更新操作指南.md`。
