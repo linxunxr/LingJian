@@ -89,28 +89,7 @@ impl Drop for BgSyncGuard {
 impl Cache {
     /// 打开/创建数据库并执行初始化迁移
     pub fn open(db_path: &Path) -> Result<Self, String> {
-        if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("创建数据目录失败: {e}"))?;
-        }
-        let conn = Connection::open(db_path)
-            .map_err(|e| format!("打开数据库失败: {e}"))?;
-
-        let sql = include_str!("../../migrations/001_init.sql");
-        conn.execute_batch(sql)
-            .map_err(|e| format!("初始化数据库失败: {e}"))?;
-
-        let issue_list_sql = include_str!("../../migrations/002_issue_list.sql");
-        conn.execute_batch(issue_list_sql)
-            .map_err(|e| format!("初始化 issue_list 失败: {e}"))?;
-
-        // 增量迁移：CREATE TABLE IF NOT EXISTS 对旧库不生效，补列需显式 ALTER。
-        // 幂等设计：列已存在时报错可忽略，逐条独立执行互不影响。
-        if let Err(e) = conn.execute_batch("ALTER TABLE reports ADD COLUMN app_name TEXT;") {
-            log::debug!("跳过 app_name 迁移（列已存在）: {e}");
-        }
-        if let Err(e) = conn.execute_batch("ALTER TABLE reports ADD COLUMN screenshot_keys TEXT;") {
-            log::debug!("跳过 screenshot_keys 迁移（列已存在）: {e}");
-        }
+        let conn = init_connection(db_path)?;
 
         Ok(Self {
             db: Mutex::new(Db {
@@ -127,23 +106,7 @@ impl Cache {
     /// 新库打开、迁移成功后才在锁内替换连接并递增代际——中途失败时旧库照常可用。
     /// 切换后所有查询自然落到新库；此前取得旧代际的在途任务，写入会被拒绝。
     pub fn reopen(&self, db_path: &Path) -> Result<(), String> {
-        if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("创建数据目录失败: {e}"))?;
-        }
-        let conn = Connection::open(db_path)
-            .map_err(|e| format!("打开数据库失败: {e}"))?;
-        let sql = include_str!("../../migrations/001_init.sql");
-        conn.execute_batch(sql)
-            .map_err(|e| format!("初始化数据库失败: {e}"))?;
-        let issue_list_sql = include_str!("../../migrations/002_issue_list.sql");
-        conn.execute_batch(issue_list_sql)
-            .map_err(|e| format!("初始化 issue_list 失败: {e}"))?;
-        if let Err(e) = conn.execute_batch("ALTER TABLE reports ADD COLUMN app_name TEXT;") {
-            log::debug!("跳过 app_name 迁移（列已存在）: {e}");
-        }
-        if let Err(e) = conn.execute_batch("ALTER TABLE reports ADD COLUMN screenshot_keys TEXT;") {
-            log::debug!("跳过 screenshot_keys 迁移（列已存在）: {e}");
-        }
+        let conn = init_connection(db_path)?;
         let mut db = self.db.lock().map_err(|e| format!("数据库锁失败: {e}"))?;
         db.conn = conn;
         db.path = db_path.to_path_buf();
@@ -225,12 +188,26 @@ impl Cache {
                 .transaction()
                 .map_err(|e| format!("开启事务失败: {e}"))?;
 
-            // upsert report
+            // upsert report。不用 INSERT OR REPLACE：它靠「先删旧行再插入」解决冲突，
+            // 开启外键约束后旧行被删时已有的 log_entries 会成为悬空引用而被拒绝
             tx.execute(
-                "INSERT OR REPLACE INTO reports
+                "INSERT INTO reports
                     (report_id, issue_number, issue_title, app_name, app_version, platform, realm,
                      play_time, user_description, screenshot_keys, report_time, log_count, downloaded_at)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 ON CONFLICT(report_id) DO UPDATE SET
+                    issue_number = excluded.issue_number,
+                    issue_title = excluded.issue_title,
+                    app_name = excluded.app_name,
+                    app_version = excluded.app_version,
+                    platform = excluded.platform,
+                    realm = excluded.realm,
+                    play_time = excluded.play_time,
+                    user_description = excluded.user_description,
+                    screenshot_keys = excluded.screenshot_keys,
+                    report_time = excluded.report_time,
+                    log_count = excluded.log_count,
+                    downloaded_at = excluded.downloaded_at",
                 params![
                     report.report_id,
                     report.issue_number,
@@ -616,6 +593,62 @@ impl Cache {
             Ok(())
         })
     }
+}
+
+/// 打开数据库连接并完成建表与迁移（[`Cache::open`] 与 [`Cache::reopen`] 共用，
+/// 保证启动时打开的库与切换游戏时打开的库经历同一套迁移）
+fn init_connection(db_path: &Path) -> Result<Connection, String> {
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建数据目录失败: {e}"))?;
+    }
+    let conn =
+        Connection::open(db_path).map_err(|e| format!("打开数据库失败: {e}"))?;
+
+    // 外键约束在 SQLite 里默认关闭且逐连接生效：log_entries.report_id 对 reports
+    // 的引用只有在每个连接上都打开才真正被数据库保证
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(|e| format!("启用外键约束失败: {e}"))?;
+
+    conn.execute_batch(include_str!("../../migrations/001_init.sql"))
+        .map_err(|e| format!("初始化数据库失败: {e}"))?;
+    conn.execute_batch(include_str!("../../migrations/002_issue_list.sql"))
+        .map_err(|e| format!("初始化 issue_list 失败: {e}"))?;
+
+    // 增量补列：CREATE TABLE IF NOT EXISTS 对已存在的旧表不生效
+    add_column_if_missing(&conn, "reports", "app_name", "TEXT")?;
+    add_column_if_missing(&conn, "reports", "screenshot_keys", "TEXT")?;
+
+    Ok(conn)
+}
+
+/// 给已存在的旧表补列。先查现有列再 ALTER，不用「ALTER 报错即忽略」——
+/// 那会把真正的失败（磁盘满、表损坏）和「列已存在」一起吞掉。
+/// 三个参数都是编译期字面量，拼进 SQL 不存在注入面。
+fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    decl: &str,
+) -> Result<(), String> {
+    let exists = {
+        let mut stmt = conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .map_err(|e| format!("读取 {table} 表结构失败: {e}"))?;
+        let names = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| format!("读取 {table} 表结构失败: {e}"))?;
+        let found = names
+            .filter_map(Result::ok)
+            .any(|name| name == column);
+        found
+    };
+    if !exists {
+        conn.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {decl};"
+        ))
+        .map_err(|e| format!("为 {table} 补 {column} 列失败: {e}"))?;
+    }
+    Ok(())
 }
 
 /// rusqlite 行映射到 Report
@@ -1227,5 +1260,77 @@ mod tests {
         assert!(cache.begin_bg_sync(new_epoch).is_none(), "新一代的登记仍在");
         drop(current);
         assert!(cache.begin_bg_sync(new_epoch).is_some(), "新一代任务结束后可重新登记");
+    }
+
+    /// 外键约束随连接启用：log_entries 不能引用不存在的 report
+    #[test]
+    fn foreign_keys_are_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = init_connection(&dir.path().join("fk.db")).unwrap();
+        let err = conn
+            .execute(
+                "INSERT INTO log_entries (report_id, seq, timestamp, level, tag, message)
+                 VALUES ('no-such-report', 0, 't', 'INFO', 'a', 'm')",
+                [],
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("FOREIGN KEY"), "实际错误: {err}");
+    }
+
+    /// 重复下载同一条上报：日志被整体替换，不残留旧条目。
+    /// 开启外键后若仍用 INSERT OR REPLACE，会因删旧行时已有日志引用而失败
+    #[test]
+    fn resaving_report_replaces_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(&dir.path().join("resave.db")).unwrap();
+        let entry = |msg: &str| LogEntry {
+            timestamp: "2026-08-11T10:30:20.364".to_string(),
+            level: LogLevel::Info,
+            tag: "t".to_string(),
+            message: msg.to_string(),
+            data: None,
+        };
+
+        let mut first = report("r1");
+        first.log_count = 2;
+        cache
+            .save_report(cache.epoch(), &first, &[entry("a"), entry("b")])
+            .unwrap()
+            .unwrap();
+
+        let mut again = report("r1");
+        again.log_count = 1;
+        again.issue_title = Some("二次下载".to_string());
+        cache
+            .save_report(cache.epoch(), &again, &[entry("c")])
+            .unwrap()
+            .unwrap();
+
+        let entries = cache.get_entries("r1").unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].message, "c");
+        let loaded = cache.get_report("r1").unwrap().unwrap();
+        assert_eq!(loaded.issue_title.as_deref(), Some("二次下载"));
+    }
+
+    /// 切库目标打不开时，旧库连接保持可用
+    #[test]
+    fn failed_reopen_keeps_current_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.db");
+        let cache = Cache::open(&a).unwrap();
+        let epoch = cache.epoch();
+        cache
+            .upsert_issues(epoch, &[issue(1, "2026-09-01T10:00:00Z")])
+            .unwrap();
+
+        // 用一个目录当库文件：SQLite 打不开
+        let bad = dir.path().join("blocked.db");
+        std::fs::create_dir_all(&bad).unwrap();
+        assert!(cache.reopen(&bad).is_err());
+        assert_eq!(cache.epoch(), epoch);
+        assert_eq!(cache.db_path(), a);
+        let (items, _) = cache.list_issues("all", 1, 30).unwrap();
+        assert_eq!(items.len(), 1);
     }
 }
