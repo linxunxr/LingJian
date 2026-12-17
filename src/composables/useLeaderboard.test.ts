@@ -159,4 +159,26 @@ describe('buildLeaderboardCsv', () => {
     // 尾行汇总未标识老数据，前四列足以表达意图，避免逐字符对齐空列
     expect(lines[2].startsWith(',未标识（老数据）,,3,')).toBe(true)
   })
+
+  it('以 = + - @ 开头的值前置单引号，避免被 Excel 当作公式执行', () => {
+    const at = '2026-08-01T00:00:00Z'
+    const entry = (playerName: string) => ({
+      playerId: 'steam:1',
+      playerName,
+      count: 1,
+      issueNumbers: [1],
+      issueUrls: ['u'],
+      firstAt: at,
+      lastAt: at,
+      versions: ['1.0'],
+    })
+    const secondLine = (name: string) => buildLeaderboardCsv([entry(name)], 0).split('\r\n')[1]
+
+    expect(secondLine('=1+1')).toBe(`1,steam:1,'=1+1,1,${at},${at},1.0,#1`)
+    // 被空白遮挡的公式前缀同样处理
+    expect(secondLine('  =cmd')).toBe(`1,steam:1,'  =cmd,1,${at},${at},1.0,#1`)
+    // 中和后仍需引号包裹的照常包裹
+    expect(secondLine('+86, 玩家')).toBe(`1,steam:1,"'+86, 玩家",1,${at},${at},1.0,#1`)
+    expect(secondLine('普通玩家')).toBe(`1,steam:1,普通玩家,1,${at},${at},1.0,#1`)
+  })
 })
