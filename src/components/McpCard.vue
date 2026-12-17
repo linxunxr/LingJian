@@ -162,7 +162,8 @@ onMounted(refresh)
         即可在任意 ZCode 会话中查询灵鉴的分析结果。
       </p>
       <p>
-        查询类：<code>list_issues</code> <code>get_report</code> <code>analyze_report</code>
+        查询类：<code>list_issues</code> <code>list_remote_issues</code> <code>issue_stats</code>
+        <code>get_report</code> <code>get_report_screenshots</code> <code>analyze_report</code>
         <code>query_logs</code> <code>sync_latest</code>（同步远端上报）
       </p>
       <p>
