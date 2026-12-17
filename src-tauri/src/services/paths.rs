@@ -39,11 +39,9 @@ pub fn resolve_data_dir(fallback_dir: &Path) -> PathBuf {
         }
     }
 
-    // 3. 兜底：系统默认目录
-    if ensure_dir(fallback_dir) {
-        if !is_dev_build() {
-            persist_marker(&marker_path, fallback_dir);
-        }
+    // 3. 兜底：系统默认目录（ensure_dir 有建目录的副作用，须先于开发版判断求值）
+    if ensure_dir(fallback_dir) && !is_dev_build() {
+        persist_marker(&marker_path, fallback_dir);
     }
     fallback_dir.to_path_buf()
 }
@@ -65,9 +63,23 @@ pub fn change_data_dir(fallback_dir: &Path, new_dir: &Path) -> Result<PathBuf, S
         .ok()
         .and_then(|s| {
             let p = PathBuf::from(s.trim());
-            if p.is_dir() { Some(p) } else { None }
+            if p.is_dir() {
+                Some(p)
+            } else {
+                None
+            }
         })
         .unwrap_or_else(|| resolve_data_dir(fallback_dir));
+
+    // 新目录落在当前数据目录内部时不能迁移：migrate_dir 边遍历源目录边往目标里写，
+    // 而目标就在源里面，每写一层就给自己造出一个新的子目录，无限递归到栈溢出——
+    // 在目录选择框里选个数据目录下新建的文件夹就能把应用弄崩
+    if is_strictly_inside(&old_dir, new_dir) {
+        return Err(format!(
+            "新目录不能在当前数据目录之内：{}",
+            old_dir.display()
+        ));
+    }
 
     // 迁移内容（db + cache/*.gz），逐项复制，已存在的目标跳过
     if old_dir != new_dir {
@@ -76,6 +88,52 @@ pub fn change_data_dir(fallback_dir: &Path, new_dir: &Path) -> Result<PathBuf, S
 
     persist_marker(&marker_path, new_dir);
     Ok(new_dir.to_path_buf())
+}
+
+/// `child` 是否严格位于 `parent` 目录内部（二者是同一目录时为 false）。
+/// 比较前都取规范路径，避开 `..`、符号链接与大小写写法上的差异；取不到规范路径时按「不在内部」处理。
+fn is_strictly_inside(parent: &Path, child: &Path) -> bool {
+    match (parent.canonicalize(), child.canonicalize()) {
+        (Ok(parent), Ok(child)) => child.starts_with(&parent) && child != parent,
+        _ => false,
+    }
+}
+
+/// 历史单游戏库 / 默认 profile 的库文件名
+pub const DEFAULT_DB_FILE: &str = "lingjian.db";
+
+/// gameId 的合法形式：字母、数字、连字符、下划线，不超过 64 个字符。
+/// SCF 的路由规则是 `[a-z][a-z0-9-]*`，这里放得稍宽。
+const GAME_ID_MAX_LEN: usize = 64;
+
+/// gameId 是否合法（空串表示「服务端默认游戏」，由调用方先行判空）。
+/// 前端 useSettings::isValidGameId 是同一条规则，改这里要同步改。
+pub fn is_valid_game_id(game_id: &str) -> bool {
+    !game_id.is_empty()
+        && game_id.len() <= GAME_ID_MAX_LEN
+        && game_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// 按 gameId 得到 SQLite 分库文件名：空（None / 空串 / 纯空白）为历史单游戏库
+/// `lingjian.db`，否则 `lingjian-<gameId>.db`。
+///
+/// gameId 直接拼进文件名，必须是 [`is_valid_game_id`] 认可的形式：
+/// 路径分隔符之类的内容会让库文件落到数据目录之外。
+///
+/// 启动初始化与切换游戏（set_active_game）共用，保证两处对同一个 gameId
+/// 落到同一个文件——否则切过去、重启回来会打开不同的库。
+pub fn db_file_name(game_id: Option<&str>) -> Result<String, String> {
+    let Some(game_id) = game_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(DEFAULT_DB_FILE.to_string());
+    };
+    if !is_valid_game_id(game_id) {
+        return Err(format!(
+            "游戏 ID「{game_id}」不合法：只能包含字母、数字、连字符和下划线，且不超过 {GAME_ID_MAX_LEN} 个字符"
+        ));
+    }
+    Ok(format!("lingjian-{game_id}.db"))
 }
 
 /// exe 同级目录下的 data 子目录
@@ -96,9 +154,7 @@ fn is_under_cargo_target(exe: &Path) -> bool {
         .filter_map(|c| c.as_os_str().to_str())
         .collect();
     for i in 0..components.len().saturating_sub(1) {
-        if components[i] == "target"
-            && matches!(components[i + 1], "debug" | "release")
-        {
+        if components[i] == "target" && matches!(components[i + 1], "debug" | "release") {
             return true;
         }
     }
@@ -128,7 +184,9 @@ fn is_writable(dir: &Path) -> bool {
         return false;
     }
     let probe = dir.join(format!(".write_probe_{}", std::process::id()));
-    let writable = fs::File::create(&probe).and_then(|mut f| f.write_all(b"ok")).is_ok();
+    let writable = fs::File::create(&probe)
+        .and_then(|mut f| f.write_all(b"ok"))
+        .is_ok();
     let _ = fs::remove_file(&probe);
     writable
 }
@@ -145,18 +203,30 @@ fn persist_marker(marker_path: &Path, data_dir: &Path) {
 
 /// 递归迁移目录内容（复制，不删除源）
 fn migrate_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    // change_data_dir 已经拦住「目标在源目录内部」，这里是最后一道防线：
+    // 目标根目录若恰好出现在被遍历的源目录里，跳过它，不让复制给自己喂料
+    let dst_root = fs::canonicalize(dst).unwrap_or_else(|_| dst.to_path_buf());
+    migrate_dir_inner(src, dst, &dst_root)
+}
+
+fn migrate_dir_inner(src: &Path, dst: &Path, dst_root: &Path) -> Result<(), String> {
     if !src.is_dir() {
         return Ok(());
     }
     for entry in fs::read_dir(src).map_err(|e| format!("读取源目录失败: {e}"))? {
         let entry = entry.map_err(|e| format!("读取条目失败: {e}"))?;
         let from = entry.path();
+        if fs::canonicalize(&from).is_ok_and(|canonical| canonical == dst_root) {
+            continue;
+        }
         let name = entry.file_name();
         let to = dst.join(&name);
-        let ft = entry.file_type().map_err(|e| format!("读取类型失败: {e}"))?;
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("读取类型失败: {e}"))?;
         if ft.is_dir() {
             fs::create_dir_all(&to).map_err(|e| format!("创建子目录失败: {e}"))?;
-            migrate_dir(&from, &to)?;
+            migrate_dir_inner(&from, &to, dst_root)?;
         } else {
             // 目标已存在则跳过，避免覆盖用户已有数据
             if !to.exists() {
@@ -185,7 +255,11 @@ pub fn dir_size(dir: &Path) -> u64 {
         }
         total
     }
-    if dir.is_dir() { inner(dir) } else { 0 }
+    if dir.is_dir() {
+        inner(dir)
+    } else {
+        0
+    }
 }
 
 /// 清空 cache 子目录内容（保留目录本身）
@@ -233,13 +307,13 @@ mod tests {
             "D:/200software/285Lingjian/灵鉴/灵鉴.exe"
         )));
         // 名为 target 的普通文件夹但不相邻
-        assert!(!is_under_cargo_target(Path::new(
-            "D:/mytarget/debug/x.exe"
-        )));
+        assert!(!is_under_cargo_target(Path::new("D:/mytarget/debug/x.exe")));
         // 无 target 分量的路径（如自定义 CARGO_TARGET_DIR 的根 C:/out/debug）严格不命中
         assert!(!is_under_cargo_target(Path::new("C:/out/debug/x.exe")));
         // 无 target 的纯安装路径
-        assert!(!is_under_cargo_target(Path::new("C:/Program Files/灵鉴/灵鉴.exe")));
+        assert!(!is_under_cargo_target(Path::new(
+            "C:/Program Files/灵鉴/灵鉴.exe"
+        )));
     }
 
     #[test]
@@ -294,6 +368,98 @@ mod tests {
         assert_eq!(result, new);
         assert!(new.join("lingjian.db").exists());
         assert!(new.join("cache").join("abc.gz").exists());
+    }
+
+    #[test]
+    fn change_dir_rejects_directory_inside_current_data_dir() {
+        let tmp = tempdir().unwrap();
+        let fallback = tmp.path().to_path_buf();
+        let old = fallback.join("old");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("lingjian.db"), b"db content").unwrap();
+        let marker = fallback.join(MARKER_FILENAME);
+        fs::write(&marker, old.to_str().unwrap()).unwrap();
+
+        // 直接子目录与更深的子目录都要拦住：放行的话迁移会递归到栈溢出
+        for nested in [old.join("sub"), old.join("a").join("b")] {
+            let err = change_data_dir(&fallback, &nested).unwrap_err();
+            assert!(err.contains("不能在当前数据目录之内"), "{err}");
+        }
+        // 标记没被改写，也没有长出嵌套目录
+        assert_eq!(fs::read_to_string(&marker).unwrap(), old.to_str().unwrap());
+        assert!(!old.join("sub").join("sub").exists());
+        assert!(!old.join("a").join("b").join("b").exists());
+    }
+
+    #[test]
+    fn change_dir_to_same_directory_keeps_working() {
+        let tmp = tempdir().unwrap();
+        let fallback = tmp.path().to_path_buf();
+        let old = fallback.join("old");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("lingjian.db"), b"db content").unwrap();
+        fs::write(fallback.join(MARKER_FILENAME), old.to_str().unwrap()).unwrap();
+
+        // 选回当前目录等于没改：不报错，数据原样保留
+        let result = change_data_dir(&fallback, &old).unwrap();
+        assert_eq!(result, old);
+        assert_eq!(fs::read(old.join("lingjian.db")).unwrap(), b"db content");
+    }
+
+    #[test]
+    fn migrate_dir_skips_destination_inside_source() {
+        // 最后一道防线：绕过 change_data_dir 的检查直接调用，也不会把自己复制给自己
+        let tmp = tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.txt"), b"a").unwrap();
+        let dst = src.join("dst");
+        fs::create_dir_all(&dst).unwrap();
+
+        migrate_dir(&src, &dst).unwrap();
+
+        assert!(dst.join("a.txt").exists());
+        assert!(!dst.join("dst").exists());
+    }
+
+    #[test]
+    fn db_file_name_follows_game_id() {
+        // 空 gameId（历史单游戏 / 默认 profile）落到 lingjian.db
+        assert_eq!(db_file_name(None).unwrap(), "lingjian.db");
+        assert_eq!(db_file_name(Some("")).unwrap(), "lingjian.db");
+        assert_eq!(db_file_name(Some("   ")).unwrap(), "lingjian.db");
+        // 非空 gameId 落到独立分库；首尾空白与切换游戏时同样被忽略，
+        // 保证启动打开的库与 set_active_game 切到的库是同一个
+        assert_eq!(db_file_name(Some("qitide")).unwrap(), "lingjian-qitide.db");
+        assert_eq!(
+            db_file_name(Some(" qitide ")).unwrap(),
+            "lingjian-qitide.db"
+        );
+        // 允许范围内的全部字符
+        assert_eq!(
+            db_file_name(Some("Game_01-x")).unwrap(),
+            "lingjian-Game_01-x.db"
+        );
+    }
+
+    /// gameId 会拼进文件名：路径分隔符、`.` 等一律拒绝，避免库文件落到数据目录之外
+    #[test]
+    fn db_file_name_rejects_unsafe_game_id() {
+        for bad in [
+            "../../escape",
+            "a/b",
+            "a\\b",
+            "..",
+            "a.b",
+            "a b",
+            "游戏",
+            "a:b",
+            &"x".repeat(65),
+        ] {
+            assert!(db_file_name(Some(bad)).is_err(), "{bad:?} 不应通过校验");
+        }
+        // 恰好 64 个字符可以用
+        assert!(db_file_name(Some(&"x".repeat(64))).is_ok());
     }
 
     #[test]

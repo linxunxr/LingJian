@@ -160,10 +160,19 @@ export async function loadLeaderboard(opts?: { mode?: 'incremental' | 'full' }):
   }
 }
 
-/** CSV 单元格转义：含逗号/引号/换行的值加引号包裹，内部引号翻倍 */
+/**
+ * CSV 单元格转义。
+ *
+ * 含逗号/引号/换行/回车的值加引号包裹，内部引号翻倍；以 `=` `+` `-` `@` 开头（含被
+ * 空白遮挡的情况）的值前置单引号——昵称、版本号这些内容来自玩家侧，不处理的话
+ * 用 Excel 打开导出文件时会被当成公式执行（CSV 注入）。
+ */
 function csvCell(value: string): string {
-  if (/[",\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`
-  return value
+  const neutralized = /^[ \t\r\n]*[=+\-@]/.test(value) ? `'${value}` : value
+  if (/["\n\r]/.test(neutralized) || neutralized.includes(',')) {
+    return `"${neutralized.replace(/"/g, '""')}"`
+  }
+  return neutralized
 }
 
 /** 生成排行榜 CSV 文本（带 BOM，Excel 打开中文不乱码） */

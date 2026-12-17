@@ -7,7 +7,11 @@ fn parse_secret_kind(kind: &str) -> Result<Secret, String> {
         return Ok(Secret::ScfApiKey);
     }
     if let Some(id) = kind.strip_prefix("scfApiKey:") {
-        if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        if !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
             return Ok(Secret::ProfileApiKey(id.to_string()));
         }
     }
@@ -24,10 +28,4 @@ pub fn set_secret(kind: String, value: String) -> Result<(), String> {
 #[tauri::command]
 pub fn get_secret(kind: String) -> Result<String, String> {
     secret::get(parse_secret_kind(&kind)?)
-}
-
-/// 删除凭证
-#[tauri::command]
-pub fn delete_secret(kind: String) -> Result<(), String> {
-    secret::delete(parse_secret_kind(&kind)?)
 }

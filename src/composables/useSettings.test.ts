@@ -20,6 +20,7 @@ import {
   apiKeyState,
   getConn,
   isSettingsComplete,
+  isValidGameId,
   loadSettings,
   saveApiKey,
   saveSettings,
@@ -145,6 +146,36 @@ describe('switchProfile', () => {
     // 镜像 key 同步
     expect(mockedInvoke).toHaveBeenCalledWith('set_secret', { kind: 'scfApiKey', value: 'key-q' })
     expect(storeData.get('activeGameId')).toBe('qitide')
+  })
+
+  it('gameId 不合法时在任何落盘动作之前拒绝', async () => {
+    settings.profiles = [
+      { id: 'poi', name: 'poi', gameId: '', scfUrl: 'http://a.example' },
+      { id: 'evil', name: 'evil', gameId: '../../escape', scfUrl: 'http://b.example' },
+    ]
+    settings.activeProfileId = 'poi'
+
+    await expect(switchProfile('evil')).rejects.toThrow('gameId')
+
+    // 激活项未变，没有写镜像键，也没有调后端
+    expect(settings.activeProfileId).toBe('poi')
+    expect(storeData.has('activeGameId')).toBe(false)
+    expect(mockedInvoke).not.toHaveBeenCalled()
+  })
+})
+
+describe('isValidGameId', () => {
+  it('空串与字母/数字/连字符/下划线合法，64 个字符为上限', () => {
+    expect(isValidGameId('')).toBe(true)
+    expect(isValidGameId('qitide')).toBe(true)
+    expect(isValidGameId('Game_01-x')).toBe(true)
+    expect(isValidGameId('x'.repeat(64))).toBe(true)
+  })
+
+  it('路径分隔符、点、空白、非 ASCII 与超长一律拒绝', () => {
+    for (const bad of ['../../escape', 'a/b', 'a\\b', '..', 'a.b', 'a b', '游戏', 'x'.repeat(65)]) {
+      expect(isValidGameId(bad), bad).toBe(false)
+    }
   })
 })
 

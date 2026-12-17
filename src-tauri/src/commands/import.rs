@@ -1,7 +1,6 @@
 use flate2::read::DeflateDecoder;
 use flate2::read::GzDecoder;
 use serde::Serialize;
-use std::io::Read;
 use std::path::Path;
 use tauri::{async_runtime::spawn_blocking, State};
 
@@ -24,6 +23,9 @@ pub struct ImportResult {
     pub app_name: Option<String>,
 }
 
+/// 本地导入文件的体积上限（解压前）。真 zip 归档等不支持的格式请先解压出日志再导入
+const MAX_IMPORT_BYTES: u64 = 200 * 1024 * 1024;
+
 /// 导入本地日志文件：读取 → 压缩探测解压 → 格式探测解析 → 入库
 ///
 /// 支持三种输入：
@@ -38,16 +40,25 @@ pub async fn import_log_file(
     state: State<'_, crate::AppState>,
 ) -> Result<ImportResult, String> {
     let file_path = Path::new(&path);
-    let meta = std::fs::metadata(file_path)
-        .map_err(|e| format!("无法读取文件: {e}"))?;
+    let meta = std::fs::metadata(file_path).map_err(|e| format!("无法读取文件: {e}"))?;
     if meta.is_dir() {
         return Err("路径是目录，请选择日志文件（可多选后逐个导入）".to_string());
     }
     let file_size = meta.len();
+    if file_size > MAX_IMPORT_BYTES {
+        return Err(format!(
+            "文件过大（{} MB），本地导入上限为 {} MB",
+            file_size / 1024 / 1024,
+            MAX_IMPORT_BYTES / 1024 / 1024
+        ));
+    }
+
+    // 解析是耗时步骤：绑定到开始时的库，期间切了游戏就不落库
+    let epoch = state.cache.epoch();
 
     // 读取 + 解压 + 解析（IO/CPU 密集，走阻塞线程池）
     let p = file_path.to_path_buf();
-    let (entries, format) = spawn_blocking(move || -> Result<(Vec<LogEntry>, String), String> {
+    let (entries, format, reported_at) = spawn_blocking(move || -> Result<_, String> {
         let bytes = std::fs::read(&p).map_err(|e| format!("读取文件失败: {e}"))?;
         let text = decode_to_text(&bytes)?;
         parse_detected(&text)
@@ -72,15 +83,23 @@ pub async fn import_log_file(
         play_time: None,
         user_description: None,
         screenshot_keys: None,
-        report_time: now.clone(),
+        // 本地文件没有关联 Issue：取日志包顶层的上报时刻，没有就取最后一条日志的时间
+        report_time: crate::services::report_time::resolve(
+            None,
+            reported_at.as_deref(),
+            &entries,
+            &now,
+        ),
         log_count,
         downloaded_at: now,
     };
 
     let cache: std::sync::Arc<Cache> = state.cache.clone();
-    spawn_blocking(move || cache.save_report(&report, &entries))
+    let saved = spawn_blocking(move || cache.save_report(epoch, &report, &entries))
         .await
         .map_err(|e| format!("入库任务失败: {e}"))??;
+    // None：解析期间切了游戏，文件不属于当前库
+    saved.ok_or_else(|| crate::services::cache::FlowError::StaleDb.to_string())?;
 
     Ok(ImportResult {
         report_id,
@@ -91,7 +110,8 @@ pub async fn import_log_file(
     })
 }
 
-/// 按魔数探测压缩格式并解压为文本；非压缩则按 UTF-8 有损转字符串
+/// 按魔数探测压缩格式并解压为文本；非压缩则按 UTF-8 有损转字符串。
+/// 解压结果受 `downloader::MAX_DECOMPRESSED_BYTES` 限制。
 ///
 /// - gzip：RFC 1952，魔数 `1f 8b`
 /// - zlib：RFC 1950（huanyinfeng/logger compressTo 产物），首字节 CMF=0x78
@@ -99,38 +119,36 @@ pub async fn import_log_file(
 ///   低 4 位为 8 的组合，为避免误判仅认常见档位 0x08/0x18/0x28/../0x78/0x98）
 fn decode_to_text(bytes: &[u8]) -> Result<String, String> {
     if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
-        let mut out = String::new();
-        GzDecoder::new(bytes)
-            .read_to_string(&mut out)
-            .map_err(|e| format!("gzip 解压失败: {e}"))?;
-        return Ok(out);
+        return downloader::inflate_text(GzDecoder::new(bytes));
     }
-    // zlib CMF/FLG：((CMF << 8) + FLG) % 31 == 0 且 (CMF & 0x0f) == 8
+    // zlib CMF/FLG：((CMF << 8) + FLG) 是 31 的倍数 且 (CMF & 0x0f) == 8
     if bytes.len() >= 2 {
         let cmf = bytes[0];
         let flg = bytes[1];
-        if cmf & 0x0f == 8 && ((cmf as u16) << 8 | flg as u16) % 31 == 0 {
-            let mut out = String::new();
-            DeflateDecoder::new(&bytes[2..])
-                .read_to_string(&mut out)
-                .map_err(|_| {
+        if cmf & 0x0f == 8 && ((cmf as u16) << 8 | flg as u16).is_multiple_of(31) {
+            return downloader::inflate_text(DeflateDecoder::new(&bytes[2..])).map_err(|e| {
+                // 解压本身的错误换成更具体的指引；体积超限的提示原样保留
+                if e.starts_with("解压失败") {
                     "zlib 解压失败：文件可能不是 zlib 单流（真 zip 归档请先解压出其中的日志文件再导入）"
                         .to_string()
-                })?;
-            return Ok(out);
+                } else {
+                    e
+                }
+            });
         }
     }
     Ok(String::from_utf8_lossy(bytes).into_owned())
 }
 
-/// 格式探测：先按 huanyinfeng/logger 文本行解析，失败再尝试 JSON
-fn parse_detected(text: &str) -> Result<(Vec<LogEntry>, String), String> {
+/// 格式探测：先按 huanyinfeng/logger 文本行解析，失败再尝试 JSON。
+/// 返回 (日志条目, 格式名, 日志包顶层的上报时刻)。
+fn parse_detected(text: &str) -> Result<(Vec<LogEntry>, String, Option<String>), String> {
     if let Ok(entries) = text_log::parse_hlog_text(text) {
-        return Ok((entries, "hlog-text".to_string()));
+        return Ok((entries, "hlog-text".to_string(), None));
     }
-    if let Ok(entries) = downloader::parse_json_logs(text) {
-        if !entries.is_empty() {
-            return Ok((entries, "json".to_string()));
+    if let Ok(parsed) = downloader::parse_json_logs(text) {
+        if !parsed.entries.is_empty() {
+            return Ok((parsed.entries, "json".to_string(), parsed.reported_at));
         }
     }
     Err("未识别的日志格式：既不是 huanyinfeng/logger 文本行，也不是 JSON 日志".to_string())
@@ -171,10 +189,12 @@ mod tests {
     #[test]
     fn decode_zlib_stream() {
         // 模拟 huanyinfeng/logger compressTo 的 zlib 单流（非 zip 容器）
-        let raw = b"2026-08-09 10:30:20.364 [I/Player] playing\n2026-08-09 10:30:21.000 [W/Scan] slow\n";
+        let raw =
+            b"2026-08-09 10:30:20.364 [I/Player] playing\n2026-08-09 10:30:21.000 [W/Scan] slow\n";
         let mut zlib = vec![0x78, 0x9c]; // CMF=0x78 FLG=0x9c，校验 (0x789c % 31 == 0)
         let mut deflated = Vec::new();
-        let mut enc = flate2::write::DeflateEncoder::new(&mut deflated, flate2::Compression::default());
+        let mut enc =
+            flate2::write::DeflateEncoder::new(&mut deflated, flate2::Compression::default());
         use std::io::Write;
         enc.write_all(raw).unwrap();
         enc.finish().unwrap();
@@ -209,14 +229,15 @@ mod tests {
     #[test]
     fn parse_prefers_hlog_over_json() {
         let text = "2026-08-09 10:30:20.364 [I/A] m\n";
-        let (_, fmt) = parse_detected(text).unwrap();
+        let (_, fmt, reported_at) = parse_detected(text).unwrap();
         assert_eq!(fmt, "hlog-text");
+        assert_eq!(reported_at, None);
     }
 
     #[test]
     fn parse_falls_back_to_json() {
         let json = r#"{"logs":[{"timestamp":"t","level":"INFO","tag":"a","message":"m"}]}"#;
-        let (entries, fmt) = parse_detected(json).unwrap();
+        let (entries, fmt, _) = parse_detected(json).unwrap();
         assert_eq!(fmt, "json");
         assert_eq!(entries.len(), 1);
     }
@@ -227,8 +248,14 @@ mod tests {
             infer_app_name(Path::new("C:/logs/starlight-2026-08-11.log")),
             Some("starlight".to_string())
         );
-        assert_eq!(infer_app_name(Path::new("app.log")), Some("app".to_string()));
-        assert_eq!(infer_app_name(Path::new("starlight_log_20260811_1010.zip")), Some("starlight".to_string()));
+        assert_eq!(
+            infer_app_name(Path::new("app.log")),
+            Some("app".to_string())
+        );
+        assert_eq!(
+            infer_app_name(Path::new("starlight_log_20260811_1010.zip")),
+            Some("starlight".to_string())
+        );
     }
 
     /// 简易 adler32（与 RFC 1950 一致），仅供测试构造 zlib 流

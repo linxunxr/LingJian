@@ -10,7 +10,11 @@
  * 决定，写在清单里没有问题）。
  *
  * 幂等：文件已存在时走 PUT 更新（需带上一版 sha），重复执行结果一致。
- * 失败不阻断发布（GitHub/COS 才是权威源，Gitee 只是镜像）。
+ * 失败不阻断发布（GitHub Release 才是权威源，Gitee 只是镜像）。
+ *
+ * 已知冲突：Gitee 仓库的「强制同步」镜像以 GitHub 为准，而 GitHub 仓库根没有
+ * latest.json，镜像同步会把这里提交的文件删掉。此后 Gitee raw 端点 404，
+ * updater 在拉清单阶段回退 GitHub 端点，用户更新不受影响；长期方案待定。
  *
  * 用法: node scripts/sync-latest-to-gitee.mjs <latest.gitee.json 路径>
  *

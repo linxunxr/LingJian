@@ -149,7 +149,11 @@ mod tests {
         ];
         let r = analyze(&entries, &LogFilter::default());
         assert_eq!(r.error_aggregates.len(), 2);
-        let agg = r.error_aggregates.iter().find(|a| a.message == "溢出").unwrap();
+        let agg = r
+            .error_aggregates
+            .iter()
+            .find(|a| a.message == "溢出")
+            .unwrap();
         assert_eq!(agg.count, 3);
         assert_eq!(agg.first_seen, "t1");
         assert_eq!(agg.last_seen, "t3");

@@ -31,7 +31,8 @@ async function confirmClose() {
     const base = Array.isArray(props.labels) ? props.labels : []
     const newLabels = [...new Set([...base, tagLabel])]
     await actOnIssue(props.issueNumber, 'setLabels', { labels: newLabels })
-    await actOnIssue(props.issueNumber, 'comment', { body: `已在挂机仙途 ${tagLabel} 中标记为已处理` })
+    // 评论措辞与 MCP close_issue（fixedIn）保持一致：Issue 落在当前游戏自己的仓库，不必点名游戏
+    await actOnIssue(props.issueNumber, 'comment', { body: `已在游戏 ${tagLabel} 中标记为已处理` })
   } finally {
     // 无论后续步骤成败，Issue 已关闭，弹窗必须关闭
     emit('close')
@@ -42,7 +43,7 @@ async function confirmClose() {
 <template>
   <AppDialog :title="`关闭 Issue · #${issueNumber}`" @close="emit('close')">
     <p class="close-hint">
-      输入解决的挂机仙途版本号（如 0.9.19），关闭后将自动添加版本标签和评论。
+      输入解决该问题的版本号（如 0.9.19），关闭后将自动添加版本标签和评论。
     </p>
     <div class="close-input-row">
       <span class="version-prefix">v</span>

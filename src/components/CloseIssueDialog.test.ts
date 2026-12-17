@@ -43,7 +43,7 @@ describe('CloseIssueDialog', () => {
       labels: ['高优先级', 'v0.9.19'],
     })
     expect(actOnIssue).toHaveBeenNthCalledWith(3, 42, 'comment', {
-      body: '已在挂机仙途 v0.9.19 中标记为已处理',
+      body: '已在游戏 v0.9.19 中标记为已处理',
     })
     expect(wrapper.emitted('close')).toHaveLength(1)
   })

@@ -31,16 +31,13 @@ pub fn get_storage_info(state: State<'_, crate::AppState>) -> StorageInfo {
 ///
 /// 注意：迁移后数据库连接仍指向旧库文件，需重启应用以重新打开新位置的库。
 #[tauri::command]
-pub fn change_data_dir(new_dir: String, state: State<'_, crate::AppState>) -> Result<String, String> {
+pub fn change_data_dir(
+    new_dir: String,
+    state: State<'_, crate::AppState>,
+) -> Result<String, String> {
     let new_path = std::path::PathBuf::from(&new_dir);
     let result = paths::change_data_dir(&state.fallback_dir, &new_path)?;
     Ok(result.to_string_lossy().to_string())
-}
-
-/// 计算当前数据目录大小（字节）
-#[tauri::command]
-pub fn get_cache_size(state: State<'_, crate::AppState>) -> u64 {
-    paths::dir_size(&state.cache_dir)
 }
 
 /// 清理 gzip 缓存（保留数据库）
@@ -58,15 +55,13 @@ fn is_portable(data_dir: &std::path::Path, fallback_dir: &std::path::Path) -> bo
 ///
 /// `game_id` 为空/null 切回默认库 lingjian.db（历史单游戏数据）。
 /// 前端切换 profile 时调用；MCP 与既有 commands 经 AppState.cache 自动跟随。
+/// 启动初始化走同一个 [`paths::db_file_name`]，重启后打开的仍是这里切到的库。
 #[tauri::command]
 pub async fn set_active_game(
     game_id: Option<String>,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<(), String> {
-    let file_name = match game_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(g) => format!("lingjian-{g}.db"),
-        None => "lingjian.db".to_string(),
-    };
+    let file_name = paths::db_file_name(game_id.as_deref())?;
     let db_path = state.data_dir.join(&file_name);
     let cache = state.cache.clone();
     tauri::async_runtime::spawn_blocking(move || cache.reopen(&db_path))

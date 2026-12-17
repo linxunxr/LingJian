@@ -17,7 +17,9 @@ pub async fn mcp_set_config(
 
     {
         use tauri_plugin_store::StoreExt;
-        let store = app.store("settings.json").map_err(|e| format!("打开设置失败: {e}"))?;
+        let store = app
+            .store("settings.json")
+            .map_err(|e| format!("打开设置失败: {e}"))?;
         store.set("mcpEnabled", serde_json::json!(enabled));
         store.set("mcpPort", serde_json::json!(port));
         store.set("mcpAllowWrite", serde_json::json!(allow_write));

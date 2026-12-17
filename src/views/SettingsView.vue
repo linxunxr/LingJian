@@ -2,7 +2,14 @@
 import { computed, onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { getVersion } from '@tauri-apps/api/app'
-import { useSettings, saveSettings, saveApiKey, switchProfile } from '@/composables/useSettings'
+import {
+  useSettings,
+  saveSettings,
+  saveApiKey,
+  switchProfile,
+  isValidGameId,
+  invalidGameIdMessage,
+} from '@/composables/useSettings'
 import type { GameProfile } from '@/composables/useSettings'
 import UpdateCard from '@/components/UpdateCard.vue'
 import DataCard from '@/components/DataCard.vue'
@@ -37,6 +44,14 @@ function selectProfile(id: string) {
 }
 
 async function persistProfile() {
+  // gameId 会拼进分库文件名：不合法的先拦在保存之前，否则重启后会静默退回默认库
+  const gameId = editing.value.gameId.trim()
+  if (!isValidGameId(gameId)) {
+    saved.value = false
+    error.value = invalidGameIdMessage(gameId)
+    return
+  }
+  editing.value.gameId = gameId
   saving.value = true
   saved.value = false
   error.value = null

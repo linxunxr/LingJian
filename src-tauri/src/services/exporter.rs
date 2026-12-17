@@ -46,7 +46,7 @@ fn render_markdown(report: &Report, entries: &[LogEntry]) -> String {
 
     // 元信息
     md.push_str("## 上报信息\n\n");
-    md.push_str(&format!("| 项目 | 值 |\n|------|-----|\n"));
+    md.push_str("| 项目 | 值 |\n|------|-----|\n");
     md.push_str(&format!("| 上报编号 | `{}` |\n", report.report_id));
     if let Some(n) = report.issue_number {
         md.push_str(&format!("| Issue | #{} |\n", n));
@@ -62,7 +62,7 @@ fn render_markdown(report: &Report, entries: &[LogEntry]) -> String {
     }
     md.push_str(&format!("| 上报时间 | {} |\n", report.report_time));
     md.push_str(&format!("| 日志条数 | {} |\n", report.log_count));
-    md.push_str("\n");
+    md.push('\n');
 
     // 级别统计
     let (debug, info, warn, error, fatal) = count_levels(entries);
@@ -85,7 +85,7 @@ fn render_markdown(report: &Report, entries: &[LogEntry]) -> String {
                 agg.message, agg.count, agg.first_seen, agg.last_seen
             ));
         }
-        md.push_str("\n");
+        md.push('\n');
     }
 
     // 完整日志
@@ -95,7 +95,10 @@ fn render_markdown(report: &Report, entries: &[LogEntry]) -> String {
     for e in entries {
         md.push_str(&format!(
             "| {} | {} | {} | {} |\n",
-            e.timestamp, e.level.as_str(), e.tag, e.message
+            e.timestamp,
+            e.level.as_str(),
+            e.tag,
+            e.message
         ));
     }
 
@@ -110,7 +113,10 @@ fn render_json(report: &Report, entries: &[LogEntry]) -> String {
         report: &'a Report,
         logs: &'a [LogEntry],
     }
-    let payload = ExportPayload { report, logs: entries };
+    let payload = ExportPayload {
+        report,
+        logs: entries,
+    };
     serde_json::to_string_pretty(&payload).unwrap_or_else(|e| format!("序列化失败: {e}"))
 }
 
@@ -129,12 +135,24 @@ fn render_csv(entries: &[LogEntry]) -> String {
     csv
 }
 
-/// CSV 字段转义：含逗号/引号/换行时用双引号包裹并转义内部引号
+/// CSV 字段转义。
+///
+/// 含逗号/引号/换行/回车的值加引号包裹，内部引号翻倍；以 `=` `+` `-` `@` 开头（含被
+/// 空白遮挡的情况）的值前置单引号——日志内容来自玩家侧，不处理的话用 Excel 打开
+/// 导出文件时会被当成公式执行（CSV 注入）。时间戳以数字开头，不受影响。
 fn csv_escape(s: &str) -> String {
-    if s.contains(',') || s.contains('"') || s.contains('\n') {
-        format!("\"{}\"", s.replace('"', "\"\""))
+    let formula_like = s
+        .trim_start_matches([' ', '\t', '\r', '\n'])
+        .starts_with(['=', '+', '-', '@']);
+    let s = if formula_like {
+        format!("'{s}")
     } else {
         s.to_string()
+    };
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s
     }
 }
 
@@ -187,7 +205,7 @@ fn aggregate_errors(errors: &[&LogEntry]) -> Vec<ErrorAgg> {
             });
     }
     let mut result: Vec<ErrorAgg> = map.into_values().collect();
-    result.sort_by(|a, b| b.count.cmp(&a.count));
+    result.sort_by_key(|agg| std::cmp::Reverse(agg.count));
     result
 }
 
@@ -225,8 +243,14 @@ mod tests {
 
     #[test]
     fn parse_formats() {
-        assert!(matches!(ExportFormat::parse("md"), Ok(ExportFormat::Markdown)));
-        assert!(matches!(ExportFormat::parse("JSON"), Ok(ExportFormat::Json)));
+        assert!(matches!(
+            ExportFormat::parse("md"),
+            Ok(ExportFormat::Markdown)
+        ));
+        assert!(matches!(
+            ExportFormat::parse("JSON"),
+            Ok(ExportFormat::Json)
+        ));
         assert!(matches!(ExportFormat::parse("csv"), Ok(ExportFormat::Csv)));
         assert!(ExportFormat::parse("xml").is_err());
     }
@@ -249,6 +273,27 @@ mod tests {
         let entries = vec![entry(LogLevel::Error, "值: 1, 2, 3")];
         let csv = render(&sample_report(), &entries, ExportFormat::Csv);
         assert!(csv.contains("\"值: 1, 2, 3\""));
+    }
+
+    /// 以 = + - @ 开头的字段前置单引号：否则 Excel 打开导出文件时会把日志内容当公式执行
+    #[test]
+    fn csv_neutralizes_formula_prefix() {
+        let entries = vec![
+            entry(LogLevel::Error, "=1+1"),
+            entry(LogLevel::Error, "  =cmd"),
+            entry(LogLevel::Error, "+86, 玩家"),
+            entry(LogLevel::Error, "-5"),
+            entry(LogLevel::Error, "普通"),
+        ];
+        let csv = render(&sample_report(), &entries, ExportFormat::Csv);
+        let lines: Vec<&str> = csv.trim_end().lines().collect();
+        assert_eq!(lines.len(), 6); // 表头 + 5 条
+        let tail = |i: usize| lines[i].rsplit(',').next().unwrap().to_string();
+        assert_eq!(tail(1), "'=1+1");
+        assert_eq!(tail(2), "'  =cmd");
+        assert_eq!(lines[3], "2026-06-08T14:00:00Z,ERROR,战斗,\"'+86, 玩家\"");
+        assert_eq!(tail(4), "'-5");
+        assert_eq!(tail(5), "普通");
     }
 
     #[test]

@@ -1,29 +1,29 @@
+//! 鸿蒙 `@huanyinfeng/logger` 库（DefaultFormatter）落盘日志解析器
+//!
+//! 该库产出的日志为纯文本行（UTF-8、LF 行尾、无 BOM）：
+//!
+//! ```text
+//! 2026-08-09 10:30:20.364 [I/Player] 断点续播: 128s / 240s
+//! 2026-08-09 10:30:20.400 [E/MainAbility] init 失败
+//! MyException: 初始化错误
+//!   at com.foo.MainAbility.onCreate(Main.cj:10)
+//! ```
+//!
+//! 规则要点（与库源码 formatter.cj / file_appender.cj 对齐）：
+//! - 首行格式：`yyyy-MM-dd HH:mm:ss.SSS [级别字母/Tag] 消息`
+//! - 级别字母仅 D/I/W/E/F（`?` 为兜底，理论不可达，按 INFO 处理）
+//! - tag 不做转义，可含空格/中文/`[`（按第一个 `]` 截断，见 [`line_regex`]）
+//! - 带 throwable 的记录为多行：异常首行无缩进，栈帧行为两空格 + `at`；
+//!   解析上统一按“非时间戳开头的行归属上一条记录”处理
+//! - message 可含换行（同样按续行规则并入）
+//!
+//! 时间戳为设备本地时间且不含时区，解析时仅把日期与时间之间的
+//! 空格替换为 `T`（`2026-08-09T10:30:20.364`），保持字符串可排序、
+//! 前端 `new Date()` 可解析（按本地时区解释，与设备语义一致）。
+
 use regex::Regex;
 
 use crate::models::log_entry::{LogEntry, LogLevel};
-
-/// 鸿蒙 `@huanyinfeng/logger` 库（DefaultFormatter）落盘日志解析器
-///
-/// 该库产出的日志为纯文本行（UTF-8、LF 行尾、无 BOM）：
-///
-/// ```text
-/// 2026-08-09 10:30:20.364 [I/Player] 断点续播: 128s / 240s
-/// 2026-08-09 10:30:20.400 [E/MainAbility] init 失败
-/// MyException: 初始化错误
-///   at com.foo.Main.onCreate(Main.cj:10)
-/// ```
-///
-/// 规则要点（与库源码 formatter.cj / file_appender.cj 对齐）：
-/// - 首行格式：`yyyy-MM-dd HH:mm:ss.SSS [级别字母/Tag] 消息`
-/// - 级别字母仅 D/I/W/E/F（`?` 为兜底，理论不可达，按 INFO 处理）
-/// - tag 不做转义，可含空格/中文/`[`（正则按“最后一个 `] ` 定界”贪婪匹配）
-/// - 带 throwable 的记录为多行：异常首行无缩进，栈帧行为两空格 + `at`；
-///   解析上统一按“非时间戳开头的行归属上一条记录”处理
-/// - message 可含换行（同样按续行规则并入）
-///
-/// 时间戳为设备本地时间且不含时区，解析时仅把日期与时间之间的
-/// 空格替换为 `T`（`2026-08-09T10:30:20.364`），保持字符串可排序、
-/// 前端 `new Date()` 可解析（按本地时区解释，与设备语义一致）。
 
 /// 首行正则：tag 段按第一个 `]` 截断（`[^]]*`），
 /// 保证消息中含 `[`/`]`/`] ` 时不被吞入 tag；tag 本身含 `]` 属病态输入，

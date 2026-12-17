@@ -51,12 +51,31 @@ pub async fn download_log(
 
     let cache_dir = state.cache_dir.clone();
     let http = state.client.clone();
+    // 下载与落库之间隔着一次网络往返：绑定到开始时的库，期间切了游戏就不落库
+    let epoch = state.cache.epoch();
 
     // 下载 + 解压（IO 密集）
-    let (entries, file_size) =
-        downloader::download(&scf_url, &report_id, &api_key, &http, &cache_dir, game_id.as_deref())
-            .await?;
+    let downloaded = downloader::download(
+        &scf_url,
+        &report_id,
+        &api_key,
+        &http,
+        &cache_dir,
+        game_id.as_deref(),
+    )
+    .await?;
+    let downloader::DownloadedLog {
+        entries,
+        file_size,
+        reported_at,
+    } = downloaded;
     let log_count = entries.len();
+
+    // 上报时间优先取关联 Issue 的创建时间：/issue 端点不返回它，从列表缓存里查
+    let issue_created_at = match issue_meta.as_ref().and_then(|m| m.issue_number) {
+        Some(number) => state.cache.issue_created_at(number)?,
+        None => None,
+    };
 
     // 构造 Report 并落库（DB 调用走 spawn_blocking）
     let now = chrono::Utc::now().to_rfc3339();
@@ -71,15 +90,22 @@ pub async fn download_log(
         play_time: issue_meta.as_ref().and_then(|m| m.play_time),
         user_description: issue_meta.as_ref().and_then(|m| m.user_description.clone()),
         screenshot_keys: issue_meta.as_ref().and_then(|m| m.screenshot_keys.clone()),
-        report_time: now.clone(),
+        report_time: crate::services::report_time::resolve(
+            issue_created_at.as_deref(),
+            reported_at.as_deref(),
+            &entries,
+            &now,
+        ),
         log_count,
         downloaded_at: now,
     };
 
     let cache: std::sync::Arc<Cache> = state.cache.clone();
-    spawn_blocking(move || cache.save_report(&report, &entries))
+    let saved = spawn_blocking(move || cache.save_report(epoch, &report, &entries))
         .await
         .map_err(|e| format!("缓存任务失败: {e}"))??;
+    // None：下载期间切了游戏，日志不属于当前库
+    saved.ok_or_else(|| crate::services::cache::FlowError::StaleDb.to_string())?;
 
     Ok(DownloadResult {
         report_id,
@@ -117,8 +143,15 @@ pub async fn fetch_screenshot(
 
     let cache_dir = state.cache_dir.clone();
     let http = state.client.clone();
-    let (bytes, cached) =
-        downloader::fetch_screenshot_bytes(&scf_url, &key, &api_key, &http, &cache_dir, game_id.as_deref()).await?;
+    let (bytes, cached) = downloader::fetch_screenshot_bytes(
+        &scf_url,
+        &key,
+        &api_key,
+        &http,
+        &cache_dir,
+        game_id.as_deref(),
+    )
+    .await?;
 
     let data_url = format!(
         "data:image/png;base64,{}",

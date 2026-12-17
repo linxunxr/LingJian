@@ -18,7 +18,13 @@ pub struct LogFilter {
 }
 
 impl LogFilter {
-    pub fn matches(&self, level: &LogLevel, tag: &str, message: &str, data: &Option<serde_json::Value>) -> bool {
+    pub fn matches(
+        &self,
+        level: &LogLevel,
+        tag: &str,
+        message: &str,
+        data: &Option<serde_json::Value>,
+    ) -> bool {
         if !self.levels.is_empty() && !self.levels.contains(level) {
             return false;
         }

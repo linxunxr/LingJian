@@ -1,4 +1,18 @@
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap');
+/*
+ * 界面字体（拉丁字符）随包内置，不再 @import Google Fonts：外部样式表是渲染阻塞的，
+ * 实测字体请求被丢包时首屏要等到请求超时（约 21 秒）才绘制，大陆网络下并非个例。
+ * 可变字重 200–800，拉丁子集 27 KB；中文字符走后备的 system-ui（与之前一致）。
+ * 取自 npm 包 @fontsource-variable/plus-jakarta-sans@5.3.1，许可证见 assets/fonts/OFL.txt。
+ */
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 800;
+  src: url('../assets/fonts/PlusJakartaSans-latin-wght-normal.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308,
+    U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 
 :root {
   --color-bg: #0F172A;

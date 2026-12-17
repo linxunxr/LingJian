@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 /** 一个游戏连接配置（SCF 多游戏路由的一个 profile） */
 export interface GameProfile {
-  /** 稳定标识（英文/数字/连字符，兼作 keyring kind 后缀与分库文件名） */
+  /** 稳定标识（英文/数字/连字符，兼作 keyring kind 后缀）；分库文件名用的是 gameId */
   id: string
   /** 显示名（如“挂机仙途”“灵潮劫”） */
   name: string
@@ -41,6 +41,26 @@ export const activeProfile = computed<GameProfile>(() => {
 
 /** 激活 profile 的 API Key（响应式缓存，load/switch 时刷新） */
 export const apiKeyState = reactive({ value: '' })
+
+/** gameId 的合法形式：字母、数字、连字符、下划线，不超过 64 个字符 */
+const GAME_ID_MAX_LENGTH = 64
+const GAME_ID_RE = /^[A-Za-z0-9_-]+$/
+
+/** gameId 不合法时的提示文案（设置页与切换 profile 共用） */
+export function invalidGameIdMessage(gameId: string): string {
+  return `gameId「${gameId}」不合法：只能包含字母、数字、连字符和下划线，且不超过 ${GAME_ID_MAX_LENGTH} 个字符`
+}
+
+/**
+ * gameId 是否合法；空串表示「服务端默认游戏」，是合法值。
+ *
+ * gameId 会拼进分库文件名，含路径分隔符之类的内容会让库文件落到数据目录之外，
+ * 所以保存前就拦住。与后端 paths::is_valid_game_id 是同一条规则，改一处要同步另一处。
+ */
+export function isValidGameId(gameId: string): boolean {
+  if (gameId === '') return true
+  return gameId.length <= GAME_ID_MAX_LENGTH && GAME_ID_RE.test(gameId)
+}
 
 function secretKind(profileId: string): string {
   return profileId ? `scfApiKey:${profileId}` : 'scfApiKey'
@@ -125,6 +145,8 @@ export async function saveApiKey(profileId: string, key: string): Promise<void> 
 export async function switchProfile(profileId: string): Promise<void> {
   const target = settings.profiles.find(p => p.id === profileId)
   if (!target) return
+  // 先于任何落盘动作校验：否则非法 gameId 会先被写进镜像键，再被后端拒绝
+  if (!isValidGameId(target.gameId)) throw new Error(invalidGameIdMessage(target.gameId))
   settings.activeProfileId = profileId
   await saveSettings()
   apiKeyState.value = await readApiKey(profileId)
@@ -161,5 +183,7 @@ export function useSettings() {
     saveApiKey,
     switchProfile,
     isSettingsComplete,
+    isValidGameId,
+    invalidGameIdMessage,
   }
 }
