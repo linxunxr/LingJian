@@ -50,7 +50,16 @@ fn init_state(app: &tauri::App) -> Result<AppState, String> {
     // 不能在这里固定开默认库再等前端切——MCP server 在本函数返回后随即启动，
     // 那段窗口里进来的请求会落到错误的库。
     let game_id = mcp::read_active_game_id(app.handle());
-    let db_path = data_dir.join(paths::db_file_name(game_id.as_deref()));
+    let file_name = match paths::db_file_name(game_id.as_deref()) {
+        Ok(file_name) => file_name,
+        // 存量设置里的 gameId 不合法（拼不进文件名，不可能有对应的库）：退回默认库启动。
+        // 设置页会拦住新的非法输入，这里只是兜底，不让应用起不来
+        Err(e) => {
+            log::warn!("{e}，本次使用默认数据库");
+            paths::DEFAULT_DB_FILE.to_string()
+        }
+    };
+    let db_path = data_dir.join(file_name);
     let cache = Cache::open(&db_path)
         .map_err(|e| format!("无法打开数据库（{}）：{e}", db_path.display()))?;
 

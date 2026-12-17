@@ -78,16 +78,41 @@ pub fn change_data_dir(fallback_dir: &Path, new_dir: &Path) -> Result<PathBuf, S
     Ok(new_dir.to_path_buf())
 }
 
+/// 历史单游戏库 / 默认 profile 的库文件名
+pub const DEFAULT_DB_FILE: &str = "lingjian.db";
+
+/// gameId 的合法形式：字母、数字、连字符、下划线，不超过 64 个字符。
+/// SCF 的路由规则是 `[a-z][a-z0-9-]*`，这里放得稍宽。
+const GAME_ID_MAX_LEN: usize = 64;
+
+/// gameId 是否合法（空串表示「服务端默认游戏」，由调用方先行判空）。
+/// 前端 useSettings::isValidGameId 是同一条规则，改这里要同步改。
+pub fn is_valid_game_id(game_id: &str) -> bool {
+    !game_id.is_empty()
+        && game_id.len() <= GAME_ID_MAX_LEN
+        && game_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// 按 gameId 得到 SQLite 分库文件名：空（None / 空串 / 纯空白）为历史单游戏库
 /// `lingjian.db`，否则 `lingjian-<gameId>.db`。
 ///
+/// gameId 直接拼进文件名，必须是 [`is_valid_game_id`] 认可的形式：
+/// 路径分隔符之类的内容会让库文件落到数据目录之外。
+///
 /// 启动初始化与切换游戏（set_active_game）共用，保证两处对同一个 gameId
 /// 落到同一个文件——否则切过去、重启回来会打开不同的库。
-pub fn db_file_name(game_id: Option<&str>) -> String {
-    match game_id.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(g) => format!("lingjian-{g}.db"),
-        None => "lingjian.db".to_string(),
+pub fn db_file_name(game_id: Option<&str>) -> Result<String, String> {
+    let Some(game_id) = game_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(DEFAULT_DB_FILE.to_string());
+    };
+    if !is_valid_game_id(game_id) {
+        return Err(format!(
+            "游戏 ID「{game_id}」不合法：只能包含字母、数字、连字符和下划线，且不超过 {GAME_ID_MAX_LEN} 个字符"
+        ));
     }
+    Ok(format!("lingjian-{game_id}.db"))
 }
 
 /// exe 同级目录下的 data 子目录
@@ -311,13 +336,38 @@ mod tests {
     #[test]
     fn db_file_name_follows_game_id() {
         // 空 gameId（历史单游戏 / 默认 profile）落到 lingjian.db
-        assert_eq!(db_file_name(None), "lingjian.db");
-        assert_eq!(db_file_name(Some("")), "lingjian.db");
-        assert_eq!(db_file_name(Some("   ")), "lingjian.db");
+        assert_eq!(db_file_name(None).unwrap(), "lingjian.db");
+        assert_eq!(db_file_name(Some("")).unwrap(), "lingjian.db");
+        assert_eq!(db_file_name(Some("   ")).unwrap(), "lingjian.db");
         // 非空 gameId 落到独立分库；首尾空白与切换游戏时同样被忽略，
         // 保证启动打开的库与 set_active_game 切到的库是同一个
-        assert_eq!(db_file_name(Some("qitide")), "lingjian-qitide.db");
-        assert_eq!(db_file_name(Some(" qitide ")), "lingjian-qitide.db");
+        assert_eq!(db_file_name(Some("qitide")).unwrap(), "lingjian-qitide.db");
+        assert_eq!(db_file_name(Some(" qitide ")).unwrap(), "lingjian-qitide.db");
+        // 允许范围内的全部字符
+        assert_eq!(
+            db_file_name(Some("Game_01-x")).unwrap(),
+            "lingjian-Game_01-x.db"
+        );
+    }
+
+    /// gameId 会拼进文件名：路径分隔符、`.` 等一律拒绝，避免库文件落到数据目录之外
+    #[test]
+    fn db_file_name_rejects_unsafe_game_id() {
+        for bad in [
+            "../../escape",
+            "a/b",
+            "a\\b",
+            "..",
+            "a.b",
+            "a b",
+            "游戏",
+            "a:b",
+            &"x".repeat(65),
+        ] {
+            assert!(db_file_name(Some(bad)).is_err(), "{bad:?} 不应通过校验");
+        }
+        // 恰好 64 个字符可以用
+        assert!(db_file_name(Some(&"x".repeat(64))).is_ok());
     }
 
     #[test]

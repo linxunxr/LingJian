@@ -64,7 +64,7 @@ pub async fn set_active_game(
     game_id: Option<String>,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<(), String> {
-    let file_name = paths::db_file_name(game_id.as_deref());
+    let file_name = paths::db_file_name(game_id.as_deref())?;
     let db_path = state.data_dir.join(&file_name);
     let cache = state.cache.clone();
     tauri::async_runtime::spawn_blocking(move || cache.reopen(&db_path))
