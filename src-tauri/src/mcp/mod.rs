@@ -101,7 +101,10 @@ pub fn read_active_game_id(app: &tauri::AppHandle) -> Option<String> {
     use tauri_plugin_store::StoreExt;
     app.store("settings.json")
         .ok()
-        .and_then(|s| s.get("activeGameId").and_then(|v| v.as_str().map(String::from)))
+        .and_then(|s| {
+            s.get("activeGameId")
+                .and_then(|v| v.as_str().map(String::from))
+        })
         .filter(|g| !g.is_empty())
 }
 
@@ -135,21 +138,21 @@ fn start(app: &tauri::AppHandle, port: u16) -> Result<(), String> {
     // - Origin 一律拒绝：MCP 客户端是桌面程序或 CLI，请求不带 Origin，带 Origin 的只会是网页。
     //   rmcp 的 Origin 校验在 allowed_origins 为空时不生效，所以放一个浏览器永远不会发出的
     //   来源把校验打开，效果即「带 Origin 即拒绝」（含 Origin: null）
-    let config = rmcp::transport::streamable_http_server::tower::StreamableHttpServerConfig::default()
-        .with_allowed_origins(["lingjian://mcp-clients-only"]);
+    let config =
+        rmcp::transport::streamable_http_server::tower::StreamableHttpServerConfig::default()
+            .with_allowed_origins(["lingjian://mcp-clients-only"]);
     debug_assert!(
         !config.allowed_hosts.is_empty(),
         "rmcp 的默认 Host 白名单变了，MCP server 将失去 DNS 重绑定防护"
     );
 
-    let service =
-        rmcp::transport::streamable_http_server::tower::StreamableHttpService::new(
-            move || Ok(LingjianServer::new(app.clone())),
-            std::sync::Arc::new(
-                rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default(),
-            ),
-            config,
-        );
+    let service = rmcp::transport::streamable_http_server::tower::StreamableHttpService::new(
+        move || Ok(LingjianServer::new(app.clone())),
+        std::sync::Arc::new(
+            rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default(),
+        ),
+        config,
+    );
     let router = axum::Router::new().route_service("/mcp", service);
 
     let task = tauri::async_runtime::spawn(async move {
@@ -198,9 +201,6 @@ pub fn status(app: &tauri::AppHandle) -> McpStatus {
         port,
         listening_url: running_port.map(|p| format!("http://127.0.0.1:{p}/mcp")),
         allow_write: read_allow_write(app),
-        last_error: runtime()
-            .lock()
-            .ok()
-            .and_then(|r| r.last_error.clone()),
+        last_error: runtime().lock().ok().and_then(|r| r.last_error.clone()),
     }
 }

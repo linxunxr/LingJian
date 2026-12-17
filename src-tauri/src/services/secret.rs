@@ -28,7 +28,9 @@ impl Secret {
 pub fn set(secret: Secret, value: &str) -> Result<(), String> {
     let entry = Entry::new(SERVICE_NAME, &secret.entry_name())
         .map_err(|e| format!("创建钥匙串条目失败: {e}"))?;
-    entry.set_password(value).map_err(|e| format!("写入钥匙串失败: {e}"))
+    entry
+        .set_password(value)
+        .map_err(|e| format!("写入钥匙串失败: {e}"))
 }
 
 /// 读取凭证，不存在时返回空串

@@ -264,7 +264,11 @@ impl Cache {
 
     /// 读取某次上报的全部日志条目
     pub fn get_entries(&self, report_id: &str) -> Result<Vec<LogEntry>, String> {
-        let conn = &self.db.lock().map_err(|e| format!("数据库锁失败: {e}"))?.conn;
+        let conn = &self
+            .db
+            .lock()
+            .map_err(|e| format!("数据库锁失败: {e}"))?
+            .conn;
         let mut stmt = conn
             .prepare(
                 "SELECT timestamp, level, tag, message, data_json
@@ -308,7 +312,11 @@ impl Cache {
 
     /// 列出最近的若干条上报记录
     pub fn list_recent_reports(&self, limit: usize) -> Result<Vec<Report>, String> {
-        let conn = &self.db.lock().map_err(|e| format!("数据库锁失败: {e}"))?.conn;
+        let conn = &self
+            .db
+            .lock()
+            .map_err(|e| format!("数据库锁失败: {e}"))?
+            .conn;
         let mut stmt = conn
             .prepare(
                 "SELECT report_id, issue_number, issue_title, app_name, app_version, platform, realm,
@@ -332,7 +340,11 @@ impl Cache {
 
     /// 获取单个 report 元信息
     pub fn get_report(&self, report_id: &str) -> Result<Option<Report>, String> {
-        let conn = &self.db.lock().map_err(|e| format!("数据库锁失败: {e}"))?.conn;
+        let conn = &self
+            .db
+            .lock()
+            .map_err(|e| format!("数据库锁失败: {e}"))?
+            .conn;
         let mut stmt = conn
             .prepare(
                 "SELECT report_id, issue_number, issue_title, app_name, app_version, platform, realm,
@@ -354,11 +366,7 @@ impl Cache {
 
     /// 批量 upsert Issue 列表缓存（fetched_at 记为本次写入时刻）。
     /// 返回 None 表示库已切换、未写入。
-    pub fn upsert_issues(
-        &self,
-        epoch: u64,
-        items: &[IssueListItem],
-    ) -> Result<Option<()>, String> {
+    pub fn upsert_issues(&self, epoch: u64, items: &[IssueListItem]) -> Result<Option<()>, String> {
         let fetched_at = chrono::Utc::now().to_rfc3339();
         self.write_at(epoch, |conn| {
             let tx = conn
@@ -416,7 +424,11 @@ impl Cache {
         page: u32,
         per_page: u32,
     ) -> Result<(Vec<IssueListItem>, bool), String> {
-        let conn = &self.db.lock().map_err(|e| format!("数据库锁失败: {e}"))?.conn;
+        let conn = &self
+            .db
+            .lock()
+            .map_err(|e| format!("数据库锁失败: {e}"))?
+            .conn;
         let page = page.max(1);
         let per_page = per_page.max(1);
         let offset = ((page - 1) * per_page) as i64;
@@ -451,7 +463,11 @@ impl Cache {
 
     /// 最近一次列表回源时间（全部 issue 中最大的 fetched_at）
     pub fn issues_cached_at(&self) -> Result<Option<String>, String> {
-        let conn = &self.db.lock().map_err(|e| format!("数据库锁失败: {e}"))?.conn;
+        let conn = &self
+            .db
+            .lock()
+            .map_err(|e| format!("数据库锁失败: {e}"))?
+            .conn;
         let cached_at: Option<String> = conn
             .query_row("SELECT MAX(fetched_at) FROM issue_list", [], |row| {
                 row.get(0)
@@ -478,7 +494,11 @@ impl Cache {
 
     /// 指定 Issue 的创建时间（取自 issue_list 缓存；未缓存返回 None）
     pub fn issue_created_at(&self, issue_number: i32) -> Result<Option<String>, String> {
-        let conn = &self.db.lock().map_err(|e| format!("数据库锁失败: {e}"))?.conn;
+        let conn = &self
+            .db
+            .lock()
+            .map_err(|e| format!("数据库锁失败: {e}"))?
+            .conn;
         conn.query_row(
             "SELECT created_at FROM issue_list WHERE issue_number = ?",
             params![issue_number],
@@ -491,12 +511,18 @@ impl Cache {
     /// 各状态的 Issue 缓存计数（问题列表 tab 徽标用）。
     /// open/closed 为实际值，all 为两者之和（库内不存"all"状态）。
     pub fn count_issues_by_state(&self) -> Result<IssueCounts, String> {
-        let conn = &self.db.lock().map_err(|e| format!("数据库锁失败: {e}"))?.conn;
+        let conn = &self
+            .db
+            .lock()
+            .map_err(|e| format!("数据库锁失败: {e}"))?
+            .conn;
         let mut stmt = conn
             .prepare("SELECT state, COUNT(*) FROM issue_list GROUP BY state")
             .map_err(|e| format!("查询预编译失败: {e}"))?;
         let rows = stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
             .map_err(|e| format!("查询失败: {e}"))?;
 
         let mut counts = IssueCounts::default();
@@ -514,7 +540,11 @@ impl Cache {
 
     /// 批量判断 report_id 是否已有下载的上报日志（MCP 远端列表的 downloaded 标记用）
     pub fn reports_exist(&self, report_ids: &[String]) -> Result<Vec<bool>, String> {
-        let conn = &self.db.lock().map_err(|e| format!("数据库锁失败: {e}"))?.conn;
+        let conn = &self
+            .db
+            .lock()
+            .map_err(|e| format!("数据库锁失败: {e}"))?
+            .conn;
         let mut stmt = conn
             .prepare("SELECT 1 FROM reports WHERE report_id = ? LIMIT 1")
             .map_err(|e| format!("查询预编译失败: {e}"))?;
@@ -563,8 +593,11 @@ impl Cache {
             let stale: Vec<i64> = local.into_iter().filter(|n| !remote.contains(n)).collect();
 
             for number in &stale {
-                tx.execute("DELETE FROM issue_list WHERE issue_number = ?", params![number])
-                    .map_err(|e| format!("删除过期 Issue #{number} 失败: {e}"))?;
+                tx.execute(
+                    "DELETE FROM issue_list WHERE issue_number = ?",
+                    params![number],
+                )
+                .map_err(|e| format!("删除过期 Issue #{number} 失败: {e}"))?;
             }
             tx.commit().map_err(|e| format!("提交事务失败: {e}"))?;
 
@@ -613,8 +646,7 @@ fn init_connection(db_path: &Path) -> Result<Connection, String> {
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建数据目录失败: {e}"))?;
     }
-    let conn =
-        Connection::open(db_path).map_err(|e| format!("打开数据库失败: {e}"))?;
+    let conn = Connection::open(db_path).map_err(|e| format!("打开数据库失败: {e}"))?;
 
     // 外键约束在 SQLite 里默认关闭且逐连接生效：log_entries.report_id 对 reports
     // 的引用只有在每个连接上都打开才真正被数据库保证
@@ -631,8 +663,10 @@ fn init_connection(db_path: &Path) -> Result<Connection, String> {
     add_column_if_missing(&conn, "reports", "screenshot_keys", "TEXT")?;
 
     // 旧库回填上报时间（幂等，说明见文件内）
-    conn.execute_batch(include_str!("../../migrations/003_report_time_backfill.sql"))
-        .map_err(|e| format!("回填上报时间失败: {e}"))?;
+    conn.execute_batch(include_str!(
+        "../../migrations/003_report_time_backfill.sql"
+    ))
+    .map_err(|e| format!("回填上报时间失败: {e}"))?;
 
     Ok(conn)
 }
@@ -647,9 +681,7 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, S
         .map_err(|e| format!("读取 {table} 表结构失败: {e}"))?;
     // 结果先落到局部变量：直接把迭代器链写成块尾表达式的话，其中的临时值晚于
     // 局部变量析构，而它还借着 stmt 与 names（E0597）
-    let found = names
-        .filter_map(Result::ok)
-        .any(|name| name == column);
+    let found = names.filter_map(Result::ok).any(|name| name == column);
     Ok(found)
 }
 
@@ -663,10 +695,8 @@ fn add_column_if_missing(
     decl: &str,
 ) -> Result<(), String> {
     if !column_exists(conn, table, column)? {
-        conn.execute_batch(&format!(
-            "ALTER TABLE {table} ADD COLUMN {column} {decl};"
-        ))
-        .map_err(|e| format!("为 {table} 补 {column} 列失败: {e}"))?;
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))
+            .map_err(|e| format!("为 {table} 补 {column} 列失败: {e}"))?;
     }
     Ok(())
 }
@@ -892,30 +922,41 @@ mod tests {
         let (items, has_more) = cache.list_issues("open", 1, 30).unwrap();
         assert!(items.is_empty() && !has_more);
 
-        let item = |n: u32, state: &str, created: &str, labels: Option<Vec<String>>| IssueListItem {
-            number: n,
-            report_id: format!("rid-{n}"),
-            title: format!("问题{n}"),
-            state: state.to_string(),
-            issue_url: format!("https://github.com/linxunxr/PathofIdleImmortals-bugs/issues/{n}"),
-            created_at: created.to_string(),
-            owner: "linxunxr".to_string(),
-            repo: "PathofIdleImmortals-bugs".to_string(),
-            app_version: Some("0.12.2".to_string()),
-            platform: Some("electron".to_string()),
-            realm: Some("凡人期".to_string()),
-            labels,
-            player_id: None,
-            player_name: None,
-        };
+        let item =
+            |n: u32, state: &str, created: &str, labels: Option<Vec<String>>| IssueListItem {
+                number: n,
+                report_id: format!("rid-{n}"),
+                title: format!("问题{n}"),
+                state: state.to_string(),
+                issue_url: format!(
+                    "https://github.com/linxunxr/PathofIdleImmortals-bugs/issues/{n}"
+                ),
+                created_at: created.to_string(),
+                owner: "linxunxr".to_string(),
+                repo: "PathofIdleImmortals-bugs".to_string(),
+                app_version: Some("0.12.2".to_string()),
+                platform: Some("electron".to_string()),
+                realm: Some("凡人期".to_string()),
+                labels,
+                player_id: None,
+                player_name: None,
+            };
 
         // 乱序写入，验证 created_at 倒序读出
         cache
-            .upsert_issues(cache.epoch(), &[
-                item(1, "open", "2026-09-01T10:00:00Z", Some(vec!["已修复".into()])),
-                item(3, "closed", "2026-09-03T10:00:00Z", None),
-                item(2, "open", "2026-09-02T10:00:00Z", None),
-            ])
+            .upsert_issues(
+                cache.epoch(),
+                &[
+                    item(
+                        1,
+                        "open",
+                        "2026-09-01T10:00:00Z",
+                        Some(vec!["已修复".into()]),
+                    ),
+                    item(3, "closed", "2026-09-03T10:00:00Z", None),
+                    item(2, "open", "2026-09-02T10:00:00Z", None),
+                ],
+            )
             .unwrap();
         assert!(cache.issues_cached_at().unwrap().is_some());
 
@@ -942,7 +983,10 @@ mod tests {
 
         // upsert 覆盖：#1 关闭后标签被替换，其余项不变
         cache
-            .upsert_issues(cache.epoch(), &[item(1, "closed", "2026-09-01T10:00:00Z", None)])
+            .upsert_issues(
+                cache.epoch(),
+                &[item(1, "closed", "2026-09-01T10:00:00Z", None)],
+            )
             .unwrap();
         let (all, _) = cache.list_issues("all", 1, 30).unwrap();
         assert_eq!(all.len(), 3); // 仍是 3 条，不会重复插入
@@ -974,11 +1018,18 @@ mod tests {
             player_id: None,
             player_name: None,
         };
-        cache.upsert_issues(cache.epoch(), &[make(1), make(2)]).unwrap();
+        cache
+            .upsert_issues(cache.epoch(), &[make(1), make(2)])
+            .unwrap();
 
         // 关闭 #1 并换标签
         cache
-            .patch_issue_state(cache.epoch(), 1, Some("closed"), Some(&["高优先级".to_string()]))
+            .patch_issue_state(
+                cache.epoch(),
+                1,
+                Some("closed"),
+                Some(&["高优先级".to_string()]),
+            )
             .unwrap();
         let (all, _) = cache.list_issues("all", 1, 30).unwrap();
         let one = all.iter().find(|i| i.number == 1).unwrap();
@@ -989,7 +1040,9 @@ mod tests {
         assert_eq!(two.labels.as_deref(), Some(&["待验证".to_string()][..]));
 
         // 只改 state 时 labels 不动
-        cache.patch_issue_state(cache.epoch(), 2, Some("closed"), None).unwrap();
+        cache
+            .patch_issue_state(cache.epoch(), 2, Some("closed"), None)
+            .unwrap();
         let (all, _) = cache.list_issues("all", 1, 30).unwrap();
         let two = all.iter().find(|i| i.number == 2).unwrap();
         assert_eq!(two.state, "closed");
@@ -1002,7 +1055,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::open(&dir.path().join("mark.db")).unwrap();
 
-        assert!(cache.latest_issue_created_at(cache.epoch()).unwrap().unwrap().is_none());
+        assert!(cache
+            .latest_issue_created_at(cache.epoch())
+            .unwrap()
+            .unwrap()
+            .is_none());
 
         let item = |n: u32, created: &str| IssueListItem {
             number: n,
@@ -1021,14 +1078,21 @@ mod tests {
             player_name: None,
         };
         cache
-            .upsert_issues(cache.epoch(), &[
-                item(1, "2026-09-01T10:00:00Z"),
-                item(2, "2026-09-05T10:00:00Z"),
-                item(3, "2026-09-03T10:00:00Z"),
-            ])
+            .upsert_issues(
+                cache.epoch(),
+                &[
+                    item(1, "2026-09-01T10:00:00Z"),
+                    item(2, "2026-09-05T10:00:00Z"),
+                    item(3, "2026-09-03T10:00:00Z"),
+                ],
+            )
             .unwrap();
         assert_eq!(
-            cache.latest_issue_created_at(cache.epoch()).unwrap().unwrap().as_deref(),
+            cache
+                .latest_issue_created_at(cache.epoch())
+                .unwrap()
+                .unwrap()
+                .as_deref(),
             Some("2026-09-05T10:00:00Z")
         );
     }
@@ -1060,17 +1124,18 @@ mod tests {
         assert_eq!(cache.count_issues_by_state().unwrap().all, 0);
 
         cache
-            .upsert_issues(cache.epoch(), &[
-                item(1, "open"),
-                item(2, "open"),
-                item(3, "closed"),
-            ])
+            .upsert_issues(
+                cache.epoch(),
+                &[item(1, "open"), item(2, "open"), item(3, "closed")],
+            )
             .unwrap();
         let c = cache.count_issues_by_state().unwrap();
         assert_eq!((c.open, c.closed, c.all), (2, 1, 3));
 
         // upsert 改状态后计数跟随（#1 关闭）
-        cache.upsert_issues(cache.epoch(), &[item(1, "closed")]).unwrap();
+        cache
+            .upsert_issues(cache.epoch(), &[item(1, "closed")])
+            .unwrap();
         let c = cache.count_issues_by_state().unwrap();
         assert_eq!((c.open, c.closed, c.all), (1, 2, 3));
     }
@@ -1100,7 +1165,9 @@ mod tests {
 
         assert_eq!(cache.reports_exist(&[]).unwrap(), Vec::<bool>::new());
         assert_eq!(
-            cache.reports_exist(&["rid-1".into(), "rid-2".into()]).unwrap(),
+            cache
+                .reports_exist(&["rid-1".into(), "rid-2".into()])
+                .unwrap(),
             vec![true, false]
         );
     }
@@ -1128,22 +1195,31 @@ mod tests {
             player_name: None,
         };
         cache
-            .upsert_issues(cache.epoch(), &[
-                item(1, "2026-09-01T10:00:00Z"),
-                item(2, "2026-09-02T10:00:00Z"),
-                item(3, "2026-09-03T10:00:00Z"),
-            ])
+            .upsert_issues(
+                cache.epoch(),
+                &[
+                    item(1, "2026-09-01T10:00:00Z"),
+                    item(2, "2026-09-02T10:00:00Z"),
+                    item(3, "2026-09-03T10:00:00Z"),
+                ],
+            )
             .unwrap();
 
         // 远端只剩 #2、#3：#1 被清理
-        let (removed, total) = cache.purge_issues_not_in(cache.epoch(), &[2, 3]).unwrap().unwrap();
+        let (removed, total) = cache
+            .purge_issues_not_in(cache.epoch(), &[2, 3])
+            .unwrap()
+            .unwrap();
         assert_eq!((removed, total), (1, 2));
         let (all, _) = cache.list_issues("all", 1, 30).unwrap();
         let numbers: Vec<u32> = all.iter().map(|i| i.number).collect();
         assert_eq!(numbers, vec![3, 2]);
 
         // 远端列表为空：不动本地（拉取异常时宁可保留）
-        let (removed, _) = cache.purge_issues_not_in(cache.epoch(), &[]).unwrap().unwrap();
+        let (removed, _) = cache
+            .purge_issues_not_in(cache.epoch(), &[])
+            .unwrap()
+            .unwrap();
         assert_eq!(removed, 0);
         let (all, _) = cache.list_issues("all", 1, 30).unwrap();
         assert_eq!(all.len(), 2);
@@ -1207,19 +1283,31 @@ mod tests {
 
         // 旧代际：四种写入与水位线读取全部返回 None
         assert_eq!(
-            cache.upsert_issues(epoch_a, &[issue(2, "2026-09-02T10:00:00Z")]).unwrap(),
+            cache
+                .upsert_issues(epoch_a, &[issue(2, "2026-09-02T10:00:00Z")])
+                .unwrap(),
             None
         );
         assert_eq!(cache.purge_issues_not_in(epoch_a, &[2]).unwrap(), None);
-        assert_eq!(cache.patch_issue_state(epoch_a, 1, Some("closed"), None).unwrap(), None);
-        assert_eq!(cache.save_report(epoch_a, &report("r2"), &[]).unwrap(), None);
+        assert_eq!(
+            cache
+                .patch_issue_state(epoch_a, 1, Some("closed"), None)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            cache.save_report(epoch_a, &report("r2"), &[]).unwrap(),
+            None
+        );
         assert_eq!(cache.latest_issue_created_at(epoch_a).unwrap(), None);
 
         // 新库确实没有被动过；新代际照常写入
         assert!(cache.list_issues("all", 1, 30).unwrap().0.is_empty());
         assert!(cache.get_report("r2").unwrap().is_none());
         assert_eq!(
-            cache.upsert_issues(epoch_b, &[issue(7, "2026-09-07T10:00:00Z")]).unwrap(),
+            cache
+                .upsert_issues(epoch_b, &[issue(7, "2026-09-07T10:00:00Z")])
+                .unwrap(),
             Some(())
         );
 
@@ -1228,7 +1316,10 @@ mod tests {
         let (items, _) = cache.list_issues("all", 1, 30).unwrap();
         let numbers: Vec<u32> = items.iter().map(|i| i.number).collect();
         assert_eq!(numbers, vec![1]);
-        assert!(cache.upsert_issues(epoch_a, &[issue(3, "2026-09-03T10:00:00Z")]).unwrap().is_none());
+        assert!(cache
+            .upsert_issues(epoch_a, &[issue(3, "2026-09-03T10:00:00Z")])
+            .unwrap()
+            .is_none());
     }
 
     /// 全量同步收尾的清理跨了一次切库：不会拿旧游戏的远端清单去清另一个游戏的库
@@ -1240,7 +1331,10 @@ mod tests {
         cache
             .upsert_issues(
                 epoch_a,
-                &[issue(1, "2026-09-01T10:00:00Z"), issue(2, "2026-09-02T10:00:00Z")],
+                &[
+                    issue(1, "2026-09-01T10:00:00Z"),
+                    issue(2, "2026-09-02T10:00:00Z"),
+                ],
             )
             .unwrap();
 
@@ -1249,7 +1343,10 @@ mod tests {
         cache
             .upsert_issues(
                 epoch_b,
-                &[issue(8, "2026-09-08T10:00:00Z"), issue(9, "2026-09-09T10:00:00Z")],
+                &[
+                    issue(8, "2026-09-08T10:00:00Z"),
+                    issue(9, "2026-09-09T10:00:00Z"),
+                ],
             )
             .unwrap();
 
@@ -1269,17 +1366,25 @@ mod tests {
         let epoch = cache.epoch();
 
         let first = cache.begin_bg_sync(epoch).expect("首次登记应成功");
-        assert!(cache.begin_bg_sync(epoch).is_none(), "同一代库重复登记应被拒绝");
+        assert!(
+            cache.begin_bg_sync(epoch).is_none(),
+            "同一代库重复登记应被拒绝"
+        );
         drop(first);
         let stale = cache.begin_bg_sync(epoch).expect("任务结束后应可重新登记");
 
         cache.reopen(&dir.path().join("b.db")).unwrap();
         let new_epoch = cache.epoch();
-        let current = cache.begin_bg_sync(new_epoch).expect("新一代库有自己的名额");
+        let current = cache
+            .begin_bg_sync(new_epoch)
+            .expect("新一代库有自己的名额");
         drop(stale);
         assert!(cache.begin_bg_sync(new_epoch).is_none(), "新一代的登记仍在");
         drop(current);
-        assert!(cache.begin_bg_sync(new_epoch).is_some(), "新一代任务结束后可重新登记");
+        assert!(
+            cache.begin_bg_sync(new_epoch).is_some(),
+            "新一代任务结束后可重新登记"
+        );
     }
 
     /// 外键约束随连接启用：log_entries 不能引用不存在的 report
@@ -1364,8 +1469,10 @@ mod tests {
         // 构造旧版数据：report_time 即下载时刻
         {
             let conn = Connection::open(&db).unwrap();
-            conn.execute_batch(include_str!("../../migrations/001_init.sql")).unwrap();
-            conn.execute_batch(include_str!("../../migrations/002_issue_list.sql")).unwrap();
+            conn.execute_batch(include_str!("../../migrations/001_init.sql"))
+                .unwrap();
+            conn.execute_batch(include_str!("../../migrations/002_issue_list.sql"))
+                .unwrap();
             conn.execute_batch(
                 "INSERT INTO reports (report_id, issue_number, report_time, log_count, downloaded_at)
                  VALUES ('r-issue', 42, '2026-10-01T08:00:00+00:00', 0, '2026-10-01T08:00:00+00:00'),

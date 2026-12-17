@@ -40,8 +40,7 @@ pub async fn import_log_file(
     state: State<'_, crate::AppState>,
 ) -> Result<ImportResult, String> {
     let file_path = Path::new(&path);
-    let meta = std::fs::metadata(file_path)
-        .map_err(|e| format!("无法读取文件: {e}"))?;
+    let meta = std::fs::metadata(file_path).map_err(|e| format!("无法读取文件: {e}"))?;
     if meta.is_dir() {
         return Err("路径是目录，请选择日志文件（可多选后逐个导入）".to_string());
     }
@@ -190,10 +189,12 @@ mod tests {
     #[test]
     fn decode_zlib_stream() {
         // 模拟 huanyinfeng/logger compressTo 的 zlib 单流（非 zip 容器）
-        let raw = b"2026-08-09 10:30:20.364 [I/Player] playing\n2026-08-09 10:30:21.000 [W/Scan] slow\n";
+        let raw =
+            b"2026-08-09 10:30:20.364 [I/Player] playing\n2026-08-09 10:30:21.000 [W/Scan] slow\n";
         let mut zlib = vec![0x78, 0x9c]; // CMF=0x78 FLG=0x9c，校验 (0x789c % 31 == 0)
         let mut deflated = Vec::new();
-        let mut enc = flate2::write::DeflateEncoder::new(&mut deflated, flate2::Compression::default());
+        let mut enc =
+            flate2::write::DeflateEncoder::new(&mut deflated, flate2::Compression::default());
         use std::io::Write;
         enc.write_all(raw).unwrap();
         enc.finish().unwrap();
@@ -247,8 +248,14 @@ mod tests {
             infer_app_name(Path::new("C:/logs/starlight-2026-08-11.log")),
             Some("starlight".to_string())
         );
-        assert_eq!(infer_app_name(Path::new("app.log")), Some("app".to_string()));
-        assert_eq!(infer_app_name(Path::new("starlight_log_20260811_1010.zip")), Some("starlight".to_string()));
+        assert_eq!(
+            infer_app_name(Path::new("app.log")),
+            Some("app".to_string())
+        );
+        assert_eq!(
+            infer_app_name(Path::new("starlight_log_20260811_1010.zip")),
+            Some("starlight".to_string())
+        );
     }
 
     /// 简易 adler32（与 RFC 1950 一致），仅供测试构造 zlib 流

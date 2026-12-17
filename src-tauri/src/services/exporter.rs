@@ -95,7 +95,10 @@ fn render_markdown(report: &Report, entries: &[LogEntry]) -> String {
     for e in entries {
         md.push_str(&format!(
             "| {} | {} | {} | {} |\n",
-            e.timestamp, e.level.as_str(), e.tag, e.message
+            e.timestamp,
+            e.level.as_str(),
+            e.tag,
+            e.message
         ));
     }
 
@@ -110,7 +113,10 @@ fn render_json(report: &Report, entries: &[LogEntry]) -> String {
         report: &'a Report,
         logs: &'a [LogEntry],
     }
-    let payload = ExportPayload { report, logs: entries };
+    let payload = ExportPayload {
+        report,
+        logs: entries,
+    };
     serde_json::to_string_pretty(&payload).unwrap_or_else(|e| format!("序列化失败: {e}"))
 }
 
@@ -237,8 +243,14 @@ mod tests {
 
     #[test]
     fn parse_formats() {
-        assert!(matches!(ExportFormat::parse("md"), Ok(ExportFormat::Markdown)));
-        assert!(matches!(ExportFormat::parse("JSON"), Ok(ExportFormat::Json)));
+        assert!(matches!(
+            ExportFormat::parse("md"),
+            Ok(ExportFormat::Markdown)
+        ));
+        assert!(matches!(
+            ExportFormat::parse("JSON"),
+            Ok(ExportFormat::Json)
+        ));
         assert!(matches!(ExportFormat::parse("csv"), Ok(ExportFormat::Csv)));
         assert!(ExportFormat::parse("xml").is_err());
     }

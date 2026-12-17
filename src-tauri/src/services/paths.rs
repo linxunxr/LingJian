@@ -63,7 +63,11 @@ pub fn change_data_dir(fallback_dir: &Path, new_dir: &Path) -> Result<PathBuf, S
         .ok()
         .and_then(|s| {
             let p = PathBuf::from(s.trim());
-            if p.is_dir() { Some(p) } else { None }
+            if p.is_dir() {
+                Some(p)
+            } else {
+                None
+            }
         })
         .unwrap_or_else(|| resolve_data_dir(fallback_dir));
 
@@ -131,9 +135,7 @@ fn is_under_cargo_target(exe: &Path) -> bool {
         .filter_map(|c| c.as_os_str().to_str())
         .collect();
     for i in 0..components.len().saturating_sub(1) {
-        if components[i] == "target"
-            && matches!(components[i + 1], "debug" | "release")
-        {
+        if components[i] == "target" && matches!(components[i + 1], "debug" | "release") {
             return true;
         }
     }
@@ -163,7 +165,9 @@ fn is_writable(dir: &Path) -> bool {
         return false;
     }
     let probe = dir.join(format!(".write_probe_{}", std::process::id()));
-    let writable = fs::File::create(&probe).and_then(|mut f| f.write_all(b"ok")).is_ok();
+    let writable = fs::File::create(&probe)
+        .and_then(|mut f| f.write_all(b"ok"))
+        .is_ok();
     let _ = fs::remove_file(&probe);
     writable
 }
@@ -188,7 +192,9 @@ fn migrate_dir(src: &Path, dst: &Path) -> Result<(), String> {
         let from = entry.path();
         let name = entry.file_name();
         let to = dst.join(&name);
-        let ft = entry.file_type().map_err(|e| format!("读取类型失败: {e}"))?;
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("读取类型失败: {e}"))?;
         if ft.is_dir() {
             fs::create_dir_all(&to).map_err(|e| format!("创建子目录失败: {e}"))?;
             migrate_dir(&from, &to)?;
@@ -220,7 +226,11 @@ pub fn dir_size(dir: &Path) -> u64 {
         }
         total
     }
-    if dir.is_dir() { inner(dir) } else { 0 }
+    if dir.is_dir() {
+        inner(dir)
+    } else {
+        0
+    }
 }
 
 /// 清空 cache 子目录内容（保留目录本身）
@@ -268,13 +278,13 @@ mod tests {
             "D:/200software/285Lingjian/灵鉴/灵鉴.exe"
         )));
         // 名为 target 的普通文件夹但不相邻
-        assert!(!is_under_cargo_target(Path::new(
-            "D:/mytarget/debug/x.exe"
-        )));
+        assert!(!is_under_cargo_target(Path::new("D:/mytarget/debug/x.exe")));
         // 无 target 分量的路径（如自定义 CARGO_TARGET_DIR 的根 C:/out/debug）严格不命中
         assert!(!is_under_cargo_target(Path::new("C:/out/debug/x.exe")));
         // 无 target 的纯安装路径
-        assert!(!is_under_cargo_target(Path::new("C:/Program Files/灵鉴/灵鉴.exe")));
+        assert!(!is_under_cargo_target(Path::new(
+            "C:/Program Files/灵鉴/灵鉴.exe"
+        )));
     }
 
     #[test]
@@ -340,7 +350,10 @@ mod tests {
         // 非空 gameId 落到独立分库；首尾空白与切换游戏时同样被忽略，
         // 保证启动打开的库与 set_active_game 切到的库是同一个
         assert_eq!(db_file_name(Some("qitide")).unwrap(), "lingjian-qitide.db");
-        assert_eq!(db_file_name(Some(" qitide ")).unwrap(), "lingjian-qitide.db");
+        assert_eq!(
+            db_file_name(Some(" qitide ")).unwrap(),
+            "lingjian-qitide.db"
+        );
         // 允许范围内的全部字符
         assert_eq!(
             db_file_name(Some("Game_01-x")).unwrap(),

@@ -129,16 +129,15 @@ pub struct IssueActionResponse {
 /// Issue URL 正则：https://github.com/{owner}/{repo}/issues/{number}
 fn issue_url_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"github\.com/([^/]+)/([^/]+)/issues/(\d+)").unwrap()
-    })
+    RE.get_or_init(|| Regex::new(r"github\.com/([^/]+)/([^/]+)/issues/(\d+)").unwrap())
 }
 
 /// UUID 正则（用于识别纯 reportId 输入）
 fn uuid_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$").unwrap()
+        Regex::new(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+            .unwrap()
     })
 }
 
@@ -153,7 +152,9 @@ pub fn parse_issue_input(input: &str) -> Result<ParsedIssue, String> {
         return Ok(ParsedIssue {
             owner: caps[1].to_string(),
             repo: caps[2].to_string(),
-            number: caps[3].parse().map_err(|_| "Issue 编号格式错误".to_string())?,
+            number: caps[3]
+                .parse()
+                .map_err(|_| "Issue 编号格式错误".to_string())?,
         });
     }
 
@@ -190,10 +191,8 @@ mod tests {
 
     #[test]
     fn parse_full_url() {
-        let r = parse_issue_input(
-            "https://github.com/linxunxr/PathofIdleImmortals-bugs/issues/42",
-        )
-        .unwrap();
+        let r = parse_issue_input("https://github.com/linxunxr/PathofIdleImmortals-bugs/issues/42")
+            .unwrap();
         assert_eq!(r.owner, "linxunxr");
         assert_eq!(r.repo, "PathofIdleImmortals-bugs");
         assert_eq!(r.number, 42);

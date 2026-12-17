@@ -97,8 +97,16 @@ pub async fn sync_cache_incremental(
     game_id: Option<&str>,
 ) -> Result<(), FlowError> {
     let epoch = cache.epoch();
-    sync_issues_to_cache(scf_url, api_key, http, cache, SyncMode::Incremental, game_id, epoch)
-        .await
+    sync_issues_to_cache(
+        scf_url,
+        api_key,
+        http,
+        cache,
+        SyncMode::Incremental,
+        game_id,
+        epoch,
+    )
+    .await
 }
 
 /// 拉取远端列表并落库。
@@ -161,9 +169,11 @@ async fn sync_issues_to_cache(
                 let c = cache.clone();
                 let nums = remote_numbers.clone();
                 let (removed, _total) = FlowError::written(
-                    tauri::async_runtime::spawn_blocking(move || c.purge_issues_not_in(epoch, &nums))
-                        .await
-                        .map_err(|e| format!("清理任务失败: {e}"))?,
+                    tauri::async_runtime::spawn_blocking(move || {
+                        c.purge_issues_not_in(epoch, &nums)
+                    })
+                    .await
+                    .map_err(|e| format!("清理任务失败: {e}"))?,
                 )?;
                 if removed > 0 {
                     log::info!("全量同步清理了 {removed} 条远端已删除的 Issue 缓存");
@@ -267,7 +277,17 @@ pub async fn list_issues(
     // 回源成功后直接回读本地库第 1 页——数据与远端一致（含全量清理效果），
     // 也省掉旧实现里对远端第 1 页的一次重复请求
     if force_refresh {
-        if let Err(e) = sync_issues_to_cache(&scf_url, &api_key, &http.client, &cache, mode, game_id.as_deref(), epoch).await {
+        if let Err(e) = sync_issues_to_cache(
+            &scf_url,
+            &api_key,
+            &http.client,
+            &cache,
+            mode,
+            game_id.as_deref(),
+            epoch,
+        )
+        .await
+        {
             // 切库导致的中止不能降级：此刻读到的已经是另一个游戏的缓存
             if matches!(e, FlowError::StaleDb) {
                 return Err(e.to_string());
@@ -307,9 +327,17 @@ pub async fn list_issues(
     // 否则排行榜这类全量消费者会聚合出空结果
     let (items, has_more, cached_at) = read_cache(1).await?;
     if items.is_empty() {
-        sync_issues_to_cache(&scf_url, &api_key, &http.client, &cache, SyncMode::Incremental, game_id.as_deref(), epoch)
-            .await
-            .map_err(|e| e.to_string())?;
+        sync_issues_to_cache(
+            &scf_url,
+            &api_key,
+            &http.client,
+            &cache,
+            SyncMode::Incremental,
+            game_id.as_deref(),
+            epoch,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         if !cache.is_current(epoch) {
             return Err(FlowError::StaleDb.to_string());
         }
@@ -343,8 +371,16 @@ pub async fn list_issues(
         let bg_http = http.client.clone();
         let bg_game = game_id.clone();
         tauri::async_runtime::spawn(async move {
-            if let Err(e) =
-                sync_issues_to_cache(&bg_sc, &bg_key, &bg_http, &bg_cache, SyncMode::Incremental, bg_game.as_deref(), epoch).await
+            if let Err(e) = sync_issues_to_cache(
+                &bg_sc,
+                &bg_key,
+                &bg_http,
+                &bg_cache,
+                SyncMode::Incremental,
+                bg_game.as_deref(),
+                epoch,
+            )
+            .await
             {
                 match e {
                     FlowError::StaleDb => log::debug!("后台刷新问题列表中止（数据库已切换）"),
@@ -403,12 +439,9 @@ pub async fn act_on_issue(
         tauri::async_runtime::spawn_blocking(move || {
             // 返回 None 说明请求期间切了库：远端已操作成功，只是本地镜像没跟上，
             // 下次同步会覆盖，不算失败
-            if let Err(e) = cache.patch_issue_state(
-                epoch,
-                number,
-                new_state.as_deref(),
-                new_labels.as_deref(),
-            ) {
+            if let Err(e) =
+                cache.patch_issue_state(epoch, number, new_state.as_deref(), new_labels.as_deref())
+            {
                 log::debug!("同步 Issue #{number} 状态到本地缓存失败: {e}");
             }
         })
@@ -464,8 +497,16 @@ pub async fn sync_and_download(
     let epoch = cache.epoch();
 
     // 先把缓存镜像同步到最新（增量，稳态一页）
-    sync_issues_to_cache(scf_url, api_key, client, cache, SyncMode::Incremental, game_id, epoch)
-        .await?;
+    sync_issues_to_cache(
+        scf_url,
+        api_key,
+        client,
+        cache,
+        SyncMode::Incremental,
+        game_id,
+        epoch,
+    )
+    .await?;
 
     let mut downloaded = 0usize;
     let mut skipped = 0usize;
@@ -511,10 +552,14 @@ pub async fn sync_and_download(
                 .map(|i| i.report_id.clone())
                 .unwrap_or_else(|| item.report_id.clone());
 
-            match downloader::download(scf_url, &report_id, api_key, client, cache_dir, game_id).await {
+            match downloader::download(scf_url, &report_id, api_key, client, cache_dir, game_id)
+                .await
+            {
                 Ok(log) => {
                     let downloader::DownloadedLog {
-                        entries, reported_at, ..
+                        entries,
+                        reported_at,
+                        ..
                     } = log;
                     let now = chrono::Utc::now().to_rfc3339();
                     let report = Report {

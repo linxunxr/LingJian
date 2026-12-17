@@ -96,9 +96,18 @@ impl LingjianServer {
         self.write_allowed()?;
         let (scf_url, api_key, game_id) = self.scf_config()?;
         let client = self.app.state::<crate::AppState>().client.clone();
-        let r = downloader::act_on_issue(&scf_url, number, action, body, labels, &api_key, &client, game_id.as_deref())
-            .await
-            .map_err(|e| ErrorData::internal_error(format!("操作 Issue #{number} 失败: {e}"), None))?;
+        let r = downloader::act_on_issue(
+            &scf_url,
+            number,
+            action,
+            body,
+            labels,
+            &api_key,
+            &client,
+            game_id.as_deref(),
+        )
+        .await
+        .map_err(|e| ErrorData::internal_error(format!("操作 Issue #{number} 失败: {e}"), None))?;
         Ok(IssueActionResultDto {
             ok: r.ok,
             state: r.state,
@@ -121,15 +130,16 @@ impl LingjianServer {
         let client = self.app.state::<crate::AppState>().client.clone();
 
         // 先取当前标签（追加需基于现状，setLabels 是整体替换）
-        let current = downloader::resolve_issue(&scf_url, number, &api_key, &client, game_id.as_deref())
-            .await
-            .map_err(|e| ErrorData::internal_error(format!("获取 Issue #{number} 现状失败: {e}"), None))?;
+        let current =
+            downloader::resolve_issue(&scf_url, number, &api_key, &client, game_id.as_deref())
+                .await
+                .map_err(|e| {
+                    ErrorData::internal_error(format!("获取 Issue #{number} 现状失败: {e}"), None)
+                })?;
         let tag_label = format!("v{}", fixed_in.trim().trim_start_matches('v'));
 
         // 1) 关闭——主目标，失败直接报错
-        let mut result = self
-            .act_on_issue(number, "close", None, None)
-            .await?;
+        let mut result = self.act_on_issue(number, "close", None, None).await?;
 
         // 2) 追加版本标签 + 3) 解决评论——次要步骤，失败记录不阻断
         let mut notes = Vec::new();
@@ -160,7 +170,10 @@ impl LingjianServer {
             &scf_url,
             number,
             "comment",
-            Some(&format!("已在游戏 v{} 中标记为已处理", tag_label.trim_start_matches('v'))),
+            Some(&format!(
+                "已在游戏 v{} 中标记为已处理",
+                tag_label.trim_start_matches('v')
+            )),
             None,
             &api_key,
             &client,
@@ -181,7 +194,10 @@ fn to_log_filter(f: &LogFilterDto) -> Result<LogFilter, ErrorData> {
     let mut levels = Vec::with_capacity(f.levels.len());
     for lv in &f.levels {
         let parsed = LogLevel::parse(lv).ok_or_else(|| {
-            ErrorData::invalid_params(format!("未知日志级别 \"{lv}\"（可选 DEBUG/INFO/WARN/ERROR/FATAL）"), None)
+            ErrorData::invalid_params(
+                format!("未知日志级别 \"{lv}\"（可选 DEBUG/INFO/WARN/ERROR/FATAL）"),
+                None,
+            )
         })?;
         levels.push(parsed);
     }
@@ -193,7 +209,11 @@ fn to_log_filter(f: &LogFilterDto) -> Result<LogFilter, ErrorData> {
 }
 
 /// AnalysisResult → DTO，按上限截断明细与时间线（聚合类全量保留）
-fn to_analysis_dto(r: AnalysisResult, entry_limit: usize, timeline_limit: usize) -> AnalysisResultDto {
+fn to_analysis_dto(
+    r: AnalysisResult,
+    entry_limit: usize,
+    timeline_limit: usize,
+) -> AnalysisResultDto {
     let timeline_total = r.timeline.len();
     let entry_total = r.entries.len();
     AnalysisResultDto {
@@ -208,7 +228,10 @@ fn to_analysis_dto(r: AnalysisResult, entry_limit: usize, timeline_limit: usize)
         tag_counts: r
             .tag_counts
             .into_iter()
-            .map(|t| TagCountDto { tag: t.tag, count: t.count })
+            .map(|t| TagCountDto {
+                tag: t.tag,
+                count: t.count,
+            })
             .collect(),
         error_aggregates: r
             .error_aggregates
@@ -231,7 +254,12 @@ fn to_analysis_dto(r: AnalysisResult, entry_limit: usize, timeline_limit: usize)
             })
             .collect(),
         timeline_total,
-        entries: r.entries.iter().take(entry_limit).map(LogEntryDto::from).collect(),
+        entries: r
+            .entries
+            .iter()
+            .take(entry_limit)
+            .map(LogEntryDto::from)
+            .collect(),
         entry_total,
     }
 }
@@ -271,7 +299,10 @@ impl LingjianServer {
     ) -> Result<Json<IssueBriefDto>, ErrorData> {
         match self.query_report(report_id).await? {
             Some(r) => Ok(Json(IssueBriefDto::from(r))),
-            None => Err(ErrorData::invalid_params("未找到该 reportId 的上报记录".to_string(), None)),
+            None => Err(ErrorData::invalid_params(
+                "未找到该 reportId 的上报记录".to_string(),
+                None,
+            )),
         }
     }
 
@@ -292,12 +323,9 @@ impl LingjianServer {
             limit,
         }): Parameters<GetScreenshotsParams>,
     ) -> Result<rmcp::model::CallToolResult, ErrorData> {
-        let report = self
-            .query_report(report_id)
-            .await?
-            .ok_or_else(|| {
-                ErrorData::invalid_params("未找到该 reportId 的上报记录".to_string(), None)
-            })?;
+        let report = self.query_report(report_id).await?.ok_or_else(|| {
+            ErrorData::invalid_params("未找到该 reportId 的上报记录".to_string(), None)
+        })?;
         let keys = report.screenshot_keys.clone().unwrap_or_default();
         if keys.is_empty() {
             return Ok(rmcp::model::CallToolResult::success(vec![
@@ -326,8 +354,15 @@ impl LingjianServer {
         let cache_dir = app_state.cache_dir.clone();
 
         for key in selected {
-            match downloader::fetch_screenshot_bytes(&scf_url, key, &api_key, &client, &cache_dir, game_id.as_deref())
-                .await
+            match downloader::fetch_screenshot_bytes(
+                &scf_url,
+                key,
+                &api_key,
+                &client,
+                &cache_dir,
+                game_id.as_deref(),
+            )
+            .await
             {
                 Ok((bytes, _cached)) => {
                     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -394,9 +429,7 @@ impl LingjianServer {
         let entries = self.query_entries(report_id).await?;
         let matched: Vec<&LogEntry> = entries
             .iter()
-            .filter(|e| {
-                log_filter.matches(&e.level, &e.tag, &e.message, &e.data)
-            })
+            .filter(|e| log_filter.matches(&e.level, &e.tag, &e.message, &e.data))
             .collect();
         let matched_total = matched.len();
         Ok(Json(QueryLogsResult {
@@ -434,13 +467,27 @@ impl LingjianServer {
         };
 
         let result = if download.unwrap_or(true) {
-            crate::commands::issue::sync_and_download(st, &scf_url, &api_key, game_id.as_deref(), &client, &cache, &cache_dir)
-                .await
-                .map_err(|e| ErrorData::internal_error(format!("同步失败: {e}"), None))?
+            crate::commands::issue::sync_and_download(
+                st,
+                &scf_url,
+                &api_key,
+                game_id.as_deref(),
+                &client,
+                &cache,
+                &cache_dir,
+            )
+            .await
+            .map_err(|e| ErrorData::internal_error(format!("同步失败: {e}"), None))?
         } else {
-            crate::commands::issue::sync_cache_incremental(&scf_url, &api_key, &client, &cache, game_id.as_deref())
-                .await
-                .map_err(|e| ErrorData::internal_error(format!("同步缓存失败: {e}"), None))?;
+            crate::commands::issue::sync_cache_incremental(
+                &scf_url,
+                &api_key,
+                &client,
+                &cache,
+                game_id.as_deref(),
+            )
+            .await
+            .map_err(|e| ErrorData::internal_error(format!("同步缓存失败: {e}"), None))?;
             crate::commands::issue::DownloadMissingResult {
                 downloaded: 0,
                 skipped: 0,
@@ -533,10 +580,12 @@ impl LingjianServer {
         let (items, has_more) = {
             let c = cache.clone();
             let s = st.to_string();
-                tauri::async_runtime::spawn_blocking(move || c.list_issues(&s, pg, Self::REMOTE_PER_PAGE))
-                .await
-                .map_err(|e| ErrorData::internal_error(format!("查询任务失败: {e}"), None))?
-                .map_err(|e| ErrorData::internal_error(format!("读取 Issue 缓存失败: {e}"), None))?
+            tauri::async_runtime::spawn_blocking(move || {
+                c.list_issues(&s, pg, Self::REMOTE_PER_PAGE)
+            })
+            .await
+            .map_err(|e| ErrorData::internal_error(format!("查询任务失败: {e}"), None))?
+            .map_err(|e| ErrorData::internal_error(format!("读取 Issue 缓存失败: {e}"), None))?
         };
         let cached_at = {
             let c = cache.clone();
@@ -602,7 +651,10 @@ impl LingjianServer {
     )]
     async fn update_labels(
         &self,
-        Parameters(UpdateLabelsParams { issue_number, labels }): Parameters<UpdateLabelsParams>,
+        Parameters(UpdateLabelsParams {
+            issue_number,
+            labels,
+        }): Parameters<UpdateLabelsParams>,
     ) -> Result<Json<IssueActionResultDto>, ErrorData> {
         self.act_on_issue(issue_number, "setLabels", None, Some(&labels))
             .await
@@ -615,11 +667,17 @@ impl LingjianServer {
     )]
     async fn close_issue(
         &self,
-        Parameters(CloseIssueParams { issue_number, fixed_in }): Parameters<CloseIssueParams>,
+        Parameters(CloseIssueParams {
+            issue_number,
+            fixed_in,
+        }): Parameters<CloseIssueParams>,
     ) -> Result<Json<IssueActionResultDto>, ErrorData> {
         match fixed_in.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(v) => self.close_issue_full(issue_number, v).await.map(Json),
-            None => self.act_on_issue(issue_number, "close", None, None).await.map(Json),
+            None => self
+                .act_on_issue(issue_number, "close", None, None)
+                .await
+                .map(Json),
         }
     }
 

@@ -55,9 +55,15 @@ pub async fn download_log(
     let epoch = state.cache.epoch();
 
     // 下载 + 解压（IO 密集）
-    let downloaded =
-        downloader::download(&scf_url, &report_id, &api_key, &http, &cache_dir, game_id.as_deref())
-            .await?;
+    let downloaded = downloader::download(
+        &scf_url,
+        &report_id,
+        &api_key,
+        &http,
+        &cache_dir,
+        game_id.as_deref(),
+    )
+    .await?;
     let downloader::DownloadedLog {
         entries,
         file_size,
@@ -137,8 +143,15 @@ pub async fn fetch_screenshot(
 
     let cache_dir = state.cache_dir.clone();
     let http = state.client.clone();
-    let (bytes, cached) =
-        downloader::fetch_screenshot_bytes(&scf_url, &key, &api_key, &http, &cache_dir, game_id.as_deref()).await?;
+    let (bytes, cached) = downloader::fetch_screenshot_bytes(
+        &scf_url,
+        &key,
+        &api_key,
+        &http,
+        &cache_dir,
+        game_id.as_deref(),
+    )
+    .await?;
 
     let data_url = format!(
         "data:image/png;base64,{}",

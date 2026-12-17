@@ -7,7 +7,11 @@ fn parse_secret_kind(kind: &str) -> Result<Secret, String> {
         return Ok(Secret::ScfApiKey);
     }
     if let Some(id) = kind.strip_prefix("scfApiKey:") {
-        if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        if !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
             return Ok(Secret::ProfileApiKey(id.to_string()));
         }
     }

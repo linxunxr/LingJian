@@ -7,9 +7,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::models::log_entry::{LogEntry, LogLevel};
-use crate::services::github::{
-    self, IssueActionResponse, IssueInfo, IssueList,
-};
+use crate::services::github::{self, IssueActionResponse, IssueInfo, IssueList};
 use crate::services::text_log;
 
 /// 单个日志包的体积上限（压缩后）。真实上报包压缩后中位数约 70 KB、解压后最大不到
@@ -289,7 +287,10 @@ pub async fn act_on_issue(
     }
     if let Some(labels) = labels {
         payload["labels"] = serde_json::Value::Array(
-            labels.iter().map(|l| serde_json::Value::String(l.clone())).collect(),
+            labels
+                .iter()
+                .map(|l| serde_json::Value::String(l.clone()))
+                .collect(),
         );
     }
 
@@ -366,8 +367,7 @@ pub async fn download(
     // 1. 缓存命中优先（离线分析）
     let gz_path = cache_dir.join(format!("{report_id}.gz"));
     if gz_path.exists() {
-        let bytes = std::fs::read(&gz_path)
-            .map_err(|e| format!("读取缓存失败: {e}"))?;
+        let bytes = std::fs::read(&gz_path).map_err(|e| format!("读取缓存失败: {e}"))?;
         let file_size = bytes.len() as u64;
         let parsed = decode_gzip(&bytes)?;
         return Ok(DownloadedLog {
@@ -378,7 +378,12 @@ pub async fn download(
     }
 
     // 2. 下载 .gz
-    let url = format!("{}/logs/{}{}", scf_url.trim_end_matches('/'), game_path_seg(game_id), report_id);
+    let url = format!(
+        "{}/logs/{}{}",
+        scf_url.trim_end_matches('/'),
+        game_path_seg(game_id),
+        report_id
+    );
     let resp = http
         .get(&url)
         .header("X-API-Key", api_key)
@@ -396,8 +401,8 @@ pub async fn download(
     let file_size = bytes.len() as u64;
 
     // 3. 落盘缓存（失败不阻断本次分析）
-    if let Err(e) = std::fs::create_dir_all(cache_dir)
-        .and_then(|_| std::fs::write(&gz_path, &bytes))
+    if let Err(e) =
+        std::fs::create_dir_all(cache_dir).and_then(|_| std::fs::write(&gz_path, &bytes))
     {
         log::warn!("缓存写入失败（不影响本次分析）: {e}");
     }
@@ -453,7 +458,12 @@ pub async fn fetch_screenshot_bytes(
         return Ok((bytes, true));
     }
 
-    let url = format!("{}/screenshots/{}{}", scf_url.trim_end_matches('/'), game_path_seg(game_id), filename);
+    let url = format!(
+        "{}/screenshots/{}{}",
+        scf_url.trim_end_matches('/'),
+        game_path_seg(game_id),
+        filename
+    );
     let resp = http
         .get(&url)
         .header("X-API-Key", api_key)
@@ -471,8 +481,7 @@ pub async fn fetch_screenshot_bytes(
 
     // 落盘缓存（失败不阻断本次展示）
     if let Some(parent) = local.parent() {
-        if let Err(e) =
-            std::fs::create_dir_all(parent).and_then(|_| std::fs::write(&local, &bytes))
+        if let Err(e) = std::fs::create_dir_all(parent).and_then(|_| std::fs::write(&local, &bytes))
         {
             log::warn!("截图缓存写入失败（不影响本次展示）: {e}");
         }
@@ -493,7 +502,12 @@ pub async fn test_endpoint(
 ) -> Result<(), String> {
     // 用一个符合 UUID 格式但不存在的 id 测试
     let probe = "00000000-0000-0000-0000-000000000000";
-    let url = format!("{}/logs/{}{}", scf_url.trim_end_matches('/'), game_path_seg(game_id), probe);
+    let url = format!(
+        "{}/logs/{}{}",
+        scf_url.trim_end_matches('/'),
+        game_path_seg(game_id),
+        probe
+    );
 
     let resp = http
         .get(&url)
@@ -540,10 +554,7 @@ fn inflate_text_limited(reader: impl Read, max: usize) -> Result<String, String>
         .read_to_end(&mut out)
         .map_err(|e| format!("解压失败: {e}"))?;
     if out.len() > max {
-        return Err(format!(
-            "日志解压后超过 {} MB，已中止",
-            max / 1024 / 1024
-        ));
+        return Err(format!("日志解压后超过 {} MB，已中止", max / 1024 / 1024));
     }
     String::from_utf8(out).map_err(|_| "日志不是合法的 UTF-8 文本".to_string())
 }
@@ -601,7 +612,14 @@ fn merge_main_log_tail(mut mem: Vec<LogEntry>, tail_lines: &[String]) -> Vec<Log
 /// 干扰，这是更优取舍。
 fn entry_dedup_key(e: &LogEntry) -> String {
     let data = e.data.as_ref().map(|d| d.to_string()).unwrap_or_default();
-    format!("{}|{}|{}|{}|{}", e.timestamp, e.level.as_str(), e.tag, e.message, data)
+    format!(
+        "{}|{}|{}|{}|{}",
+        e.timestamp,
+        e.level.as_str(),
+        e.tag,
+        e.message,
+        data
+    )
 }
 
 #[cfg(test)]
@@ -777,9 +795,10 @@ mod tests {
             by_timestamp.reported_at.as_deref(),
             Some("2026-09-02T23:18:22.114Z")
         );
-        let by_alias =
-            decode_gzip(&gzip_json(&format!(r#"{{"exportedAt":"2026-10-05T04:00:00.000Z","logs":{logs}}}"#)))
-                .unwrap();
+        let by_alias = decode_gzip(&gzip_json(&format!(
+            r#"{{"exportedAt":"2026-10-05T04:00:00.000Z","logs":{logs}}}"#
+        )))
+        .unwrap();
         assert_eq!(
             by_alias.reported_at.as_deref(),
             Some("2026-10-05T04:00:00.000Z")
@@ -795,7 +814,12 @@ mod tests {
         let gz = enc.finish().unwrap();
 
         // 恰好等于上限：放行
-        assert_eq!(inflate_text_limited(GzDecoder::new(&gz[..]), 5000).unwrap().len(), 5000);
+        assert_eq!(
+            inflate_text_limited(GzDecoder::new(&gz[..]), 5000)
+                .unwrap()
+                .len(),
+            5000
+        );
         // 差一字节：拒绝；只允许读出十几字节时同样在读满时即停
         assert!(inflate_text_limited(GzDecoder::new(&gz[..]), 4999)
             .unwrap_err()
@@ -822,7 +846,9 @@ mod tests {
     fn screenshot_filename_rejects_traversal() {
         // 路径遍历 / 非法扩展名 / 缺后缀 / 裸文件名均拒绝
         assert!(screenshot_filename("screenshots/../../logs/x.png").is_err());
-        assert!(screenshot_filename("screenshots/550e8400-e29b-41d4-a716-446655440000.gz").is_err());
+        assert!(
+            screenshot_filename("screenshots/550e8400-e29b-41d4-a716-446655440000.gz").is_err()
+        );
         assert!(screenshot_filename("screenshots/550e8400-e29b-41d4-a716-446655440000").is_err());
         assert!(screenshot_filename("not-a-key").is_err());
         assert!(screenshot_filename("").is_err());

@@ -31,7 +31,10 @@ pub fn get_storage_info(state: State<'_, crate::AppState>) -> StorageInfo {
 ///
 /// 注意：迁移后数据库连接仍指向旧库文件，需重启应用以重新打开新位置的库。
 #[tauri::command]
-pub fn change_data_dir(new_dir: String, state: State<'_, crate::AppState>) -> Result<String, String> {
+pub fn change_data_dir(
+    new_dir: String,
+    state: State<'_, crate::AppState>,
+) -> Result<String, String> {
     let new_path = std::path::PathBuf::from(&new_dir);
     let result = paths::change_data_dir(&state.fallback_dir, &new_path)?;
     Ok(result.to_string_lossy().to_string())

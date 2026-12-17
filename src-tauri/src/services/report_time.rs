@@ -88,7 +88,12 @@ mod tests {
         );
         // Issue 时间格式异常时不被它挡住，继续看日志包的上报时刻
         assert_eq!(
-            resolve(Some("bad"), Some("2026-09-02T23:18:22.114Z"), &entries, "fallback"),
+            resolve(
+                Some("bad"),
+                Some("2026-09-02T23:18:22.114Z"),
+                &entries,
+                "fallback"
+            ),
             "2026-09-02T23:18:22.114+00:00"
         );
         let expected = Local
