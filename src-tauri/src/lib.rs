@@ -141,3 +141,172 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
+#[cfg(test)]
+mod command_acl_sync {
+    //! 命令登记的同步检查。
+    //!
+    //! build.rs 登记了应用清单之后，一个命令要对主窗口可用，必须同时出现在四处：
+    //! `#[tauri::command]` 函数、generate_handler!、AppManifest::commands、
+    //! capabilities/default.json 的 `allow-<命令名>`。漏掉任何一处都要等界面点到
+    //! 才报 `Command X not allowed by ACL`（或命令不存在），cargo test 走不到那里，
+    //! 所以这里直接扫源码比对。
+
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::Path;
+
+    use regex::Regex;
+
+    type Names = BTreeSet<String>;
+
+    const BUILD_RS: &str = include_str!("../build.rs");
+    const CAPABILITY: &str = include_str!("../capabilities/default.json");
+    /// 本文件自身，读 generate_handler! 的注册表
+    const LIB_RS: &str = include_str!("lib.rs");
+
+    /// `left` 里有而 `right` 里没有的，拼成可读的差异
+    fn missing(what: &str, left: &Names, right: &Names) -> Vec<String> {
+        left.difference(right)
+            .map(|name| format!("「{what}」缺少 {name}"))
+            .collect()
+    }
+
+    /// commands/*.rs 里所有带 #[tauri::command] 的函数名
+    fn defined_commands() -> Names {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands");
+        let re = Regex::new(
+            r#"(?s)#\[tauri::command\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?(?:async\s+)?fn\s+([a-z_0-9]+)"#,
+        )
+        .expect("内置正则必然合法");
+        let mut names = Names::new();
+        for entry in fs::read_dir(&dir).expect("读取 commands 目录失败") {
+            let path = entry.expect("读取 commands 目录条目失败").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).expect("读取命令源码失败");
+            names.extend(re.captures_iter(&text).map(|c| c[1].to_string()));
+        }
+        names
+    }
+
+    /// `text` 中 `open` 之后到首个 `]` 之间的内容
+    fn bracketed<'a>(text: &'a str, open: &str) -> &'a str {
+        let start = text.find(open).expect("源码里找不到登记块") + open.len();
+        let end = start + text[start..].find(']').expect("登记块没有闭合");
+        &text[start..end]
+    }
+
+    /// generate_handler![...] 里注册的命令名（取每项路径的最后一段）
+    fn registered_commands() -> Names {
+        bracketed(LIB_RS, "tauri::generate_handler![")
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(|item| {
+                item.rsplit("::")
+                    .next()
+                    .expect("注册项没有命令名")
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// build.rs 的 AppManifest::commands 里登记的命令名
+    fn manifest_commands() -> Names {
+        let re = Regex::new(r#"([a-z_0-9]+)""#).expect("内置正则必然合法");
+        re.captures_iter(bracketed(BUILD_RS, ".commands(&["))
+            .map(|c| c[1].to_string())
+            .collect()
+    }
+
+    /// capability 里放行的应用命令（allow-<连字符名> 还原成函数名）
+    fn allowed_commands() -> Names {
+        let json: serde_json::Value =
+            serde_json::from_str(CAPABILITY).expect("capability 不是合法 JSON");
+        json["permissions"]
+            .as_array()
+            .expect("capability 缺少 permissions 数组")
+            .iter()
+            .filter_map(|value| value.as_str())
+            .filter_map(|permission| permission.strip_prefix("allow-"))
+            .map(|slug| slug.replace('-', "_"))
+            .collect()
+    }
+
+    /// 前端源码里 invoke('命令名') 的全集；单独构建 crate 时没有前端目录，返回 None
+    fn frontend_invokes() -> Option<Names> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src");
+        if !root.is_dir() {
+            return None;
+        }
+        let mut names = Names::new();
+        collect_invokes(&root, &mut names);
+        Some(names)
+    }
+
+    fn collect_invokes(dir: &Path, names: &mut Names) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        let re = Regex::new(r#"invoke\s*(?:<[^<>]*>)?\s*\(\s*['"]([a-z_0-9]+)['"]"#)
+            .expect("内置正则必然合法");
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_invokes(&path, names);
+                continue;
+            }
+            // 测试文件里的 invoke 是桩，不代表界面真的会调用
+            let is_source = matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("ts" | "vue")
+            ) && !path.to_string_lossy().ends_with(".test.ts");
+            if !is_source {
+                continue;
+            }
+            let text = fs::read_to_string(&path).expect("读取前端源码失败");
+            names.extend(re.captures_iter(&text).map(|c| c[1].to_string()));
+        }
+    }
+
+    #[test]
+    fn handler_registers_every_command_and_nothing_else() {
+        let defined = defined_commands();
+        assert!(
+            !defined.is_empty(),
+            "没有扫描到任何 #[tauri::command]，扫描逻辑可能失效"
+        );
+        let registered = registered_commands();
+        let mut diff = missing("generate_handler!", &defined, &registered);
+        diff.extend(missing("commands/*.rs", &registered, &defined));
+        assert!(diff.is_empty(), "{}", diff.join("；"));
+    }
+
+    #[test]
+    fn manifest_and_capability_cover_exactly_the_registered_commands() {
+        let registered = registered_commands();
+        for (what, names) in [
+            ("build.rs 的 AppManifest::commands", manifest_commands()),
+            ("capability 的 allow-*", allowed_commands()),
+        ] {
+            let mut diff = missing(what, &registered, &names);
+            diff.extend(missing("generate_handler!", &names, &registered));
+            assert!(diff.is_empty(), "{}", diff.join("；"));
+        }
+    }
+
+    #[test]
+    fn frontend_never_invokes_a_command_the_window_cannot_call() {
+        let Some(invoked) = frontend_invokes() else {
+            return;
+        };
+        assert!(
+            !invoked.is_empty(),
+            "没有扫描到任何 invoke，扫描逻辑可能失效"
+        );
+        let diff = missing("capability 的 allow-*", &invoked, &allowed_commands());
+        assert!(diff.is_empty(), "{}", diff.join("；"));
+    }
+}
