@@ -51,6 +51,8 @@ pub async fn download_log(
 
     let cache_dir = state.cache_dir.clone();
     let http = state.client.clone();
+    // 下载与落库之间隔着一次网络往返：绑定到开始时的库，期间切了游戏就不落库
+    let epoch = state.cache.epoch();
 
     // 下载 + 解压（IO 密集）
     let (entries, file_size) =
@@ -77,9 +79,11 @@ pub async fn download_log(
     };
 
     let cache: std::sync::Arc<Cache> = state.cache.clone();
-    spawn_blocking(move || cache.save_report(&report, &entries))
+    let saved = spawn_blocking(move || cache.save_report(epoch, &report, &entries))
         .await
         .map_err(|e| format!("缓存任务失败: {e}"))??;
+    // None：下载期间切了游戏，日志不属于当前库
+    saved.ok_or_else(|| crate::services::cache::FlowError::StaleDb.to_string())?;
 
     Ok(DownloadResult {
         report_id,

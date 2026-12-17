@@ -45,6 +45,9 @@ pub async fn import_log_file(
     }
     let file_size = meta.len();
 
+    // 解析是耗时步骤：绑定到开始时的库，期间切了游戏就不落库
+    let epoch = state.cache.epoch();
+
     // 读取 + 解压 + 解析（IO/CPU 密集，走阻塞线程池）
     let p = file_path.to_path_buf();
     let (entries, format) = spawn_blocking(move || -> Result<(Vec<LogEntry>, String), String> {
@@ -78,9 +81,11 @@ pub async fn import_log_file(
     };
 
     let cache: std::sync::Arc<Cache> = state.cache.clone();
-    spawn_blocking(move || cache.save_report(&report, &entries))
+    let saved = spawn_blocking(move || cache.save_report(epoch, &report, &entries))
         .await
         .map_err(|e| format!("入库任务失败: {e}"))??;
+    // None：解析期间切了游戏，文件不属于当前库
+    saved.ok_or_else(|| crate::services::cache::FlowError::StaleDb.to_string())?;
 
     Ok(ImportResult {
         report_id,

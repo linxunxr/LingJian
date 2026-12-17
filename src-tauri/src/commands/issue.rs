@@ -1,7 +1,8 @@
 use serde::Serialize;
 use tauri::State;
 
-use crate::services::{cache::Cache, downloader, github};
+use crate::services::cache::{Cache, FlowError};
+use crate::services::{downloader, github};
 use std::sync::Arc;
 
 /// URL/编号解析结果
@@ -94,8 +95,10 @@ pub async fn sync_cache_incremental(
     http: &reqwest::Client,
     cache: &Arc<Cache>,
     game_id: Option<&str>,
-) -> Result<(), String> {
-    sync_issues_to_cache(scf_url, api_key, http, cache, SyncMode::Incremental, game_id).await
+) -> Result<(), FlowError> {
+    let epoch = cache.epoch();
+    sync_issues_to_cache(scf_url, api_key, http, cache, SyncMode::Incremental, game_id, epoch)
+        .await
 }
 
 /// 拉取远端列表并落库。
@@ -106,6 +109,9 @@ pub async fn sync_cache_incremental(
 ///
 /// 增量模式以缓存内最新 created_at 为水位线提前停页（稳态 1 页）；
 /// 全量模式拉到最后一页并清理远端已删除的条目（上限 MAX_SYNC_PAGES 页）。
+///
+/// `epoch` 是调用方开始时取得的库代际：回源期间切了游戏，后续写入会被拒绝，
+/// 整个同步以 [`FlowError::StaleDb`] 中止。
 async fn sync_issues_to_cache(
     scf_url: &str,
     api_key: &str,
@@ -113,14 +119,17 @@ async fn sync_issues_to_cache(
     cache: &Arc<Cache>,
     mode: SyncMode,
     game_id: Option<&str>,
-) -> Result<(), String> {
+    epoch: u64,
+) -> Result<(), FlowError> {
     // 水位线读取走阻塞线程，避免卡住异步运行时
     let watermark = match mode {
         SyncMode::Incremental => {
             let c = cache.clone();
-            tauri::async_runtime::spawn_blocking(move || c.latest_issue_created_at())
-                .await
-                .map_err(|e| format!("查询任务失败: {e}"))??
+            FlowError::written(
+                tauri::async_runtime::spawn_blocking(move || c.latest_issue_created_at(epoch))
+                    .await
+                    .map_err(|e| format!("查询任务失败: {e}"))?,
+            )?
         }
         SyncMode::Full => None,
     };
@@ -139,24 +148,23 @@ async fn sync_issues_to_cache(
         ) {
             if oldest <= mark {
                 // 本页可能新旧混杂（新增数 < 一页），仍整页 upsert 后停页
-                upsert_page(cache, &items).await?;
-                remote_numbers.extend(items.iter().map(|i| i.number));
+                upsert_page(cache, epoch, &items).await?;
                 return Ok(());
             }
         }
         remote_numbers.extend(items.iter().map(|i| i.number));
-        upsert_page(cache, &items).await?;
+        upsert_page(cache, epoch, &items).await?;
         if !has_more || empty || page >= MAX_SYNC_PAGES {
             // 全量拉完后清掉本地库中远端已删除的 Issue（增量模式不清：没拉全，
             // 无法区分"远端已删"和"本次没翻到"）
             if mode == SyncMode::Full && !empty {
                 let c = cache.clone();
                 let nums = remote_numbers.clone();
-                let (removed, _total) = tauri::async_runtime::spawn_blocking(move || {
-                    c.purge_issues_not_in(&nums)
-                })
-                .await
-                .map_err(|e| format!("清理任务失败: {e}"))??;
+                let (removed, _total) = FlowError::written(
+                    tauri::async_runtime::spawn_blocking(move || c.purge_issues_not_in(epoch, &nums))
+                        .await
+                        .map_err(|e| format!("清理任务失败: {e}"))?,
+                )?;
                 if removed > 0 {
                     log::info!("全量同步清理了 {removed} 条远端已删除的 Issue 缓存");
                 }
@@ -168,12 +176,19 @@ async fn sync_issues_to_cache(
 }
 
 /// 一页远端数据落库（DB 调用走阻塞线程，避免卡住异步运行时）
-async fn upsert_page(cache: &Arc<Cache>, items: &[github::IssueListItem]) -> Result<(), String> {
+async fn upsert_page(
+    cache: &Arc<Cache>,
+    epoch: u64,
+    items: &[github::IssueListItem],
+) -> Result<(), FlowError> {
     let c2 = cache.clone();
     let items = items.to_vec();
-    tauri::async_runtime::spawn_blocking(move || c2.upsert_issues(&items))
-        .await
-        .map_err(|e| format!("落库任务失败: {e}"))?
+    FlowError::written(
+        tauri::async_runtime::spawn_blocking(move || c2.upsert_issues(epoch, &items))
+            .await
+            .map_err(|e| format!("落库任务失败: {e}"))?,
+    )
+    .map(|_| ())
 }
 
 /// 通过 SCF 端点拉取上报问题列表（首页问题列表用）
@@ -212,6 +227,8 @@ pub async fn list_issues(
     let mode = SyncMode::parse(sync_mode.as_deref());
 
     let cache: Arc<Cache> = http.cache.clone();
+    // 本次请求（连同它触发的后台刷新）绑定到此刻的库：期间切了游戏，刷新在写入时会被拒绝
+    let epoch = cache.epoch();
     // 读本地缓存分页（spawn_blocking 包裹 DB 调用）
     let read_cache = {
         let st = st.to_string();
@@ -248,11 +265,15 @@ pub async fn list_issues(
     // 回源成功后直接回读本地库第 1 页——数据与远端一致（含全量清理效果），
     // 也省掉旧实现里对远端第 1 页的一次重复请求
     if force_refresh {
-        if let Err(e) = sync_issues_to_cache(&scf_url, &api_key, &http.client, &cache, mode, game_id.as_deref()).await {
+        if let Err(e) = sync_issues_to_cache(&scf_url, &api_key, &http.client, &cache, mode, game_id.as_deref(), epoch).await {
+            // 切库导致的中止不能降级：此刻读到的已经是另一个游戏的缓存
+            if matches!(e, FlowError::StaleDb) {
+                return Err(e.to_string());
+            }
             // 回源失败降级读缓存；缓存也为空时才把错误抛给前端
             let (items, has_more, cached_at) = read_cache(1).await?;
             if items.is_empty() {
-                return Err(e);
+                return Err(e.to_string());
             }
             return Ok(crate::services::github::IssueList {
                 issues: items,
@@ -261,9 +282,13 @@ pub async fn list_issues(
                 // 强刷失败对调用方是事实错误（排行榜会拿残缺数据聚合），
                 // 不能伪装成正常缓存命中；错误文本随响应带回由前端提示
                 from_cache: Some(true),
-                degraded_error: Some(e),
+                degraded_error: Some(e.to_string()),
                 cached_at,
             });
+        }
+        // 回源期间可能已切库：回读前再确认一次，不把新库的第 1 页当作本游戏的结果
+        if !cache.is_current(epoch) {
+            return Err(FlowError::StaleDb.to_string());
         }
         let (items, has_more, cached_at) = read_cache(1).await?;
         return Ok(crate::services::github::IssueList {
@@ -280,8 +305,12 @@ pub async fn list_issues(
     // 否则排行榜这类全量消费者会聚合出空结果
     let (items, has_more, cached_at) = read_cache(1).await?;
     if items.is_empty() {
-        sync_issues_to_cache(&scf_url, &api_key, &http.client, &cache, SyncMode::Incremental, game_id.as_deref())
-            .await?;
+        sync_issues_to_cache(&scf_url, &api_key, &http.client, &cache, SyncMode::Incremental, game_id.as_deref(), epoch)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !cache.is_current(epoch) {
+            return Err(FlowError::StaleDb.to_string());
+        }
         let (items, has_more, cached_at) = read_cache(pg).await?;
         return Ok(crate::services::github::IssueList {
             issues: items,
@@ -293,28 +322,41 @@ pub async fn list_issues(
         });
     }
 
-    // 缓存已有：后台静默增量刷新（fire-and-forget，失败仅记日志）
-    let bg_sc = scf_url.clone();
-    let bg_key = api_key.clone();
-    let bg_cache = cache.clone();
-    let bg_http = http.client.clone();
-    let bg_game = game_id.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(e) =
-            sync_issues_to_cache(&bg_sc, &bg_key, &bg_http, &bg_cache, SyncMode::Incremental, bg_game.as_deref()).await
-        {
-            log::debug!("后台刷新问题列表失败（缓存保持不变）: {e}");
-        }
-    });
-
-    Ok(crate::services::github::IssueList {
+    let response = crate::services::github::IssueList {
         issues: items,
         page: 1,
         has_more,
         from_cache: Some(true),
         degraded_error: None,
         cached_at,
-    })
+    };
+
+    // 缓存已有：后台静默增量刷新（fire-and-forget，失败仅记日志）。
+    // 同一个库同时只跑一个：首页各视图挂载都会调本命令，不去重的话
+    // 每切一次 tab 就对 SCF 发一轮相同的请求
+    if let Some(guard) = cache.begin_bg_sync(epoch) {
+        let bg_sc = scf_url.clone();
+        let bg_key = api_key.clone();
+        let bg_cache = cache.clone();
+        let bg_http = http.client.clone();
+        let bg_game = game_id.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) =
+                sync_issues_to_cache(&bg_sc, &bg_key, &bg_http, &bg_cache, SyncMode::Incremental, bg_game.as_deref(), epoch).await
+            {
+                match e {
+                    FlowError::StaleDb => log::debug!("后台刷新问题列表中止（数据库已切换）"),
+                    FlowError::Message(msg) => {
+                        log::debug!("后台刷新问题列表失败（缓存保持不变）: {msg}")
+                    }
+                }
+            }
+            // 凭证随任务结束释放，之后同一库才能再次登记后台刷新
+            drop(guard);
+        });
+    }
+
+    Ok(response)
 }
 
 /// 通过 SCF 端点操作 Issue（关闭/重开/评论/标签）
@@ -353,8 +395,12 @@ pub async fn act_on_issue(
     let new_labels = result.labels.clone();
     if new_state.is_some() || new_labels.is_some() {
         let cache = http.cache.clone();
+        let epoch = cache.epoch();
         tauri::async_runtime::spawn_blocking(move || {
+            // 返回 None 说明请求期间切了库：远端已操作成功，只是本地镜像没跟上，
+            // 下次同步会覆盖，不算失败
             if let Err(e) = cache.patch_issue_state(
+                epoch,
                 number,
                 new_state.as_deref(),
                 new_labels.as_deref(),
@@ -397,6 +443,9 @@ pub struct DownloadMissingResult {
 /// 先增量同步 issue_list 缓存镜像，再分页遍历目标状态的 Issue，逐条下载
 /// 本地没有的日志：先解析完整元信息（用户反馈/游玩时长仅 /issue/:number
 /// 端点返回），失败则降级用列表信息落库。
+///
+/// 整个流程绑定到开始时的库：翻页与逐条下载之间可能隔很久，期间切了游戏
+/// 就以 [`FlowError::StaleDb`] 整体中止，已落库的部分留在原库。
 pub async fn sync_and_download(
     st: &str,
     scf_url: &str,
@@ -405,11 +454,14 @@ pub async fn sync_and_download(
     client: &reqwest::Client,
     cache: &Arc<Cache>,
     cache_dir: &std::path::Path,
-) -> Result<DownloadMissingResult, String> {
+) -> Result<DownloadMissingResult, FlowError> {
     use crate::models::report::Report;
 
+    let epoch = cache.epoch();
+
     // 先把缓存镜像同步到最新（增量，稳态一页）
-    sync_issues_to_cache(scf_url, api_key, client, cache, SyncMode::Incremental, game_id).await?;
+    sync_issues_to_cache(scf_url, api_key, client, cache, SyncMode::Incremental, game_id, epoch)
+        .await?;
 
     let mut downloaded = 0usize;
     let mut skipped = 0usize;
@@ -426,6 +478,10 @@ pub async fn sync_and_download(
         let (items, has_more) = listed?;
         if items.is_empty() {
             break;
+        }
+        // 同步回源期间切了库：这一页读到的已是另一个游戏的清单
+        if !cache.is_current(epoch) {
+            return Err(FlowError::StaleDb);
         }
         for item in items {
             let rid = item.report_id.clone();
@@ -484,12 +540,14 @@ pub async fn sync_and_download(
                     };
                     let c = cache.clone();
                     let saved = tauri::async_runtime::spawn_blocking(move || {
-                        c.save_report(&report, &entries)
+                        c.save_report(epoch, &report, &entries)
                     })
                     .await
-                    .map_err(|e| format!("落库任务失败: {e}"))?;
+                    .map_err(|e| FlowError::Message(format!("落库任务失败: {e}")))?;
                     match saved {
-                        Ok(()) => downloaded += 1,
+                        Ok(Some(())) => downloaded += 1,
+                        // 库已切换：不再继续下载后面的条目
+                        Ok(None) => return Err(FlowError::StaleDb),
                         Err(e) => failed.push(format!("#{}: 落库失败 {e}", item.number)),
                     }
                 }
@@ -539,6 +597,7 @@ pub async fn download_missing_reports(
         &http.cache_dir,
     )
     .await
+    .map_err(|e| e.to_string())
 }
 
 /// 判断输入是否为纯 reportId（供前端决定是否跳过 Issue 解析）
