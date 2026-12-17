@@ -262,6 +262,9 @@ pub async fn list_issues(
 /// - `body`：评论内容（action=comment 时）
 /// - `labels`：标签数组（action=setLabels 时，整体替换）
 /// - `api_key`：与下载端点同一把 X-API-Key
+// 连接三件套（URL / Key / gameId）、操作四项与 http 一字排开；命令与 MCP 工具两个
+// 调用方都按这个形状传参，合并成结构体只是把同一组值多拆装一遍
+#[allow(clippy::too_many_arguments)]
 pub async fn act_on_issue(
     scf_url: &str,
     number: u32,

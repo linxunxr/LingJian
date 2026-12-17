@@ -122,11 +122,11 @@ fn decode_to_text(bytes: &[u8]) -> Result<String, String> {
     if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
         return downloader::inflate_text(GzDecoder::new(bytes));
     }
-    // zlib CMF/FLG：((CMF << 8) + FLG) % 31 == 0 且 (CMF & 0x0f) == 8
+    // zlib CMF/FLG：((CMF << 8) + FLG) 是 31 的倍数 且 (CMF & 0x0f) == 8
     if bytes.len() >= 2 {
         let cmf = bytes[0];
         let flg = bytes[1];
-        if cmf & 0x0f == 8 && ((cmf as u16) << 8 | flg as u16) % 31 == 0 {
+        if cmf & 0x0f == 8 && ((cmf as u16) << 8 | flg as u16).is_multiple_of(31) {
             return downloader::inflate_text(DeflateDecoder::new(&bytes[2..])).map_err(|e| {
                 // 解压本身的错误换成更具体的指引；体积超限的提示原样保留
                 if e.starts_with("解压失败") {

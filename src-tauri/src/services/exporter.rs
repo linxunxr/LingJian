@@ -46,7 +46,7 @@ fn render_markdown(report: &Report, entries: &[LogEntry]) -> String {
 
     // 元信息
     md.push_str("## 上报信息\n\n");
-    md.push_str(&format!("| 项目 | 值 |\n|------|-----|\n"));
+    md.push_str("| 项目 | 值 |\n|------|-----|\n");
     md.push_str(&format!("| 上报编号 | `{}` |\n", report.report_id));
     if let Some(n) = report.issue_number {
         md.push_str(&format!("| Issue | #{} |\n", n));
@@ -62,7 +62,7 @@ fn render_markdown(report: &Report, entries: &[LogEntry]) -> String {
     }
     md.push_str(&format!("| 上报时间 | {} |\n", report.report_time));
     md.push_str(&format!("| 日志条数 | {} |\n", report.log_count));
-    md.push_str("\n");
+    md.push('\n');
 
     // 级别统计
     let (debug, info, warn, error, fatal) = count_levels(entries);
@@ -85,7 +85,7 @@ fn render_markdown(report: &Report, entries: &[LogEntry]) -> String {
                 agg.message, agg.count, agg.first_seen, agg.last_seen
             ));
         }
-        md.push_str("\n");
+        md.push('\n');
     }
 
     // 完整日志
@@ -199,7 +199,7 @@ fn aggregate_errors(errors: &[&LogEntry]) -> Vec<ErrorAgg> {
             });
     }
     let mut result: Vec<ErrorAgg> = map.into_values().collect();
-    result.sort_by(|a, b| b.count.cmp(&a.count));
+    result.sort_by_key(|agg| std::cmp::Reverse(agg.count));
     result
 }
 

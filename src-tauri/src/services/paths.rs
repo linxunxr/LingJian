@@ -39,11 +39,9 @@ pub fn resolve_data_dir(fallback_dir: &Path) -> PathBuf {
         }
     }
 
-    // 3. 兜底：系统默认目录
-    if ensure_dir(fallback_dir) {
-        if !is_dev_build() {
-            persist_marker(&marker_path, fallback_dir);
-        }
+    // 3. 兜底：系统默认目录（ensure_dir 有建目录的副作用，须先于开发版判断求值）
+    if ensure_dir(fallback_dir) && !is_dev_build() {
+        persist_marker(&marker_path, fallback_dir);
     }
     fallback_dir.to_path_buf()
 }

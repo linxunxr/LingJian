@@ -179,7 +179,7 @@ impl Cache {
         let screenshot_keys_json = report
             .screenshot_keys
             .as_ref()
-            .map(|keys| serde_json::to_string(keys))
+            .map(serde_json::to_string)
             .transpose()
             .map_err(|e| format!("序列化截图 key 失败: {e}"))?;
 
@@ -380,7 +380,7 @@ impl Cache {
                     let labels_json = item
                         .labels
                         .as_ref()
-                        .map(|l| serde_json::to_string(l))
+                        .map(serde_json::to_string)
                         .transpose()
                         .map_err(|e| format!("序列化标签失败: {e}"))?;
                     stmt.execute(params![
@@ -637,6 +637,22 @@ fn init_connection(db_path: &Path) -> Result<Connection, String> {
     Ok(conn)
 }
 
+/// 表里是否已有这一列（`PRAGMA table_info` 的第 2 列是列名）
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| format!("读取 {table} 表结构失败: {e}"))?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("读取 {table} 表结构失败: {e}"))?;
+    // 结果先落到局部变量：直接把迭代器链写成块尾表达式的话，其中的临时值晚于
+    // 局部变量析构，而它还借着 stmt 与 names（E0597）
+    let found = names
+        .filter_map(Result::ok)
+        .any(|name| name == column);
+    Ok(found)
+}
+
 /// 给已存在的旧表补列。先查现有列再 ALTER，不用「ALTER 报错即忽略」——
 /// 那会把真正的失败（磁盘满、表损坏）和「列已存在」一起吞掉。
 /// 三个参数都是编译期字面量，拼进 SQL 不存在注入面。
@@ -646,19 +662,7 @@ fn add_column_if_missing(
     column: &str,
     decl: &str,
 ) -> Result<(), String> {
-    let exists = {
-        let mut stmt = conn
-            .prepare(&format!("PRAGMA table_info({table})"))
-            .map_err(|e| format!("读取 {table} 表结构失败: {e}"))?;
-        let names = stmt
-            .query_map([], |row| row.get::<_, String>(1))
-            .map_err(|e| format!("读取 {table} 表结构失败: {e}"))?;
-        let found = names
-            .filter_map(Result::ok)
-            .any(|name| name == column);
-        found
-    };
-    if !exists {
+    if !column_exists(conn, table, column)? {
         conn.execute_batch(&format!(
             "ALTER TABLE {table} ADD COLUMN {column} {decl};"
         ))

@@ -16,12 +16,10 @@ pub async fn list_recent_reports(
     spawn_blocking(move || cache.list_recent_reports(limit))
         .await
         .map_err(|e| format!("查询任务失败: {e}"))?
-        .map(|reports| {
-            // 首条记录带数据库路径前缀，便于前端诊断
+        .inspect(|reports| {
             if reports.is_empty() {
                 log::warn!("[list_recent_reports] 数据库 {} 返回 0 条记录", db_path_str);
             }
-            reports
         })
 }
 

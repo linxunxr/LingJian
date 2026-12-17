@@ -202,6 +202,8 @@ async fn upsert_page(
 /// - `refresh`：true 强制回源（手动刷新按钮/切 tab/排行榜）
 /// - `sync_mode`：回源模式，"incremental"（默认，拉到增量水位线即停）/
 ///   "full"（拉到最后一页并清理远端已删除的条目，排行榜「全量同步」按钮用）
+// 参数表就是前端 invoke 的调用契约，为凑参数个数合并成结构体反而要前后端一起改
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn list_issues(
     state: Option<String>,
@@ -364,6 +366,8 @@ pub async fn list_issues(
 /// - `action`：close / reopen / comment / setLabels
 /// - `body`：评论内容（action=comment 时必填）
 /// - `labels`：标签数组（action=setLabels 时，整体替换）
+// 同 list_issues：参数表就是前端 invoke 的调用契约
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn act_on_issue(
     number: u32,
