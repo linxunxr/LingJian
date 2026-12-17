@@ -520,13 +520,14 @@ pub async fn sync_and_download(
                 .await
                 .map_err(|e| format!("查询任务失败: {e}"))?
         };
+        // 同步回源期间切了库：上面读到的这一页已是另一个游戏的清单。先判代际再看空页——
+        // 否则切过去的库恰好是空的，循环会当作「没有要下载的」正常收尾，调用方看不到中止
+        if !cache.is_current(epoch) {
+            return Err(FlowError::StaleDb);
+        }
         let (items, has_more) = listed?;
         if items.is_empty() {
             break;
-        }
-        // 同步回源期间切了库：这一页读到的已是另一个游戏的清单
-        if !cache.is_current(epoch) {
-            return Err(FlowError::StaleDb);
         }
         for item in items {
             let rid = item.report_id.clone();
