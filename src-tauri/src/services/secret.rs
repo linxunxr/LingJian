@@ -43,14 +43,3 @@ pub fn get(secret: Secret) -> Result<String, String> {
         Err(e) => Err(format!("读取钥匙串失败: {e}")),
     }
 }
-
-/// 删除凭证（不存在视为成功）
-pub fn delete(secret: Secret) -> Result<(), String> {
-    let entry = Entry::new(SERVICE_NAME, &secret.entry_name())
-        .map_err(|e| format!("创建钥匙串条目失败: {e}"))?;
-    match entry.delete_credential() {
-        Ok(()) => Ok(()),
-        Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(format!("删除钥匙串失败: {e}")),
-    }
-}
