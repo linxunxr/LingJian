@@ -64,6 +64,13 @@ async function main() {
     return 2
   }
   const release = await resp.json()
+  // 发行版不存在时 Gitee 实际返回 200 + null 而不是 404（v0.5.6 首发时实测）：
+  // 按「确认缺失」返回 1。放任它走到下面的属性读取会抛异常落进 exit 2，
+  // 与「查询失败」无法区分——调用方就判断不了该重试补传还是该去查 Gitee
+  if (!release || typeof release !== 'object') {
+    console.error(`✗ Gitee 发行版 v${version} 不存在（附件 0/${expected.length}）`)
+    return 1
+  }
   // Gitee 自动为发行版附带源码包（vX.Y.Z.zip / .tar.gz），不在预期集合内，天然被差集排除
   const existing = new Set((release.attach_files || release.assets || []).map((a) => a.name))
   const missing = expected.filter((f) => !existing.has(f))
