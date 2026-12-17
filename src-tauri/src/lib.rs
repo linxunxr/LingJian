@@ -129,7 +129,6 @@ pub fn run() {
             export_::save_text_file,
             secret::set_secret,
             secret::get_secret,
-            secret::delete_secret,
             settings::test_scf_endpoint,
             settings::migrate_api_key,
             commands::mcp::mcp_set_config,
@@ -137,7 +136,6 @@ pub fn run() {
             storage::set_active_game,
             storage::get_storage_info,
             storage::change_data_dir,
-            storage::get_cache_size,
             storage::clear_cache,
         ])
         .run(tauri::generate_context!())

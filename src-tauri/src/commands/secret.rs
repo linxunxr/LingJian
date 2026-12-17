@@ -29,9 +29,3 @@ pub fn set_secret(kind: String, value: String) -> Result<(), String> {
 pub fn get_secret(kind: String) -> Result<String, String> {
     secret::get(parse_secret_kind(&kind)?)
 }
-
-/// 删除凭证
-#[tauri::command]
-pub fn delete_secret(kind: String) -> Result<(), String> {
-    secret::delete(parse_secret_kind(&kind)?)
-}

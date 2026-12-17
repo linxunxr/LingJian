@@ -40,12 +40,6 @@ pub fn change_data_dir(
     Ok(result.to_string_lossy().to_string())
 }
 
-/// 计算当前数据目录大小（字节）
-#[tauri::command]
-pub fn get_cache_size(state: State<'_, crate::AppState>) -> u64 {
-    paths::dir_size(&state.cache_dir)
-}
-
 /// 清理 gzip 缓存（保留数据库）
 #[tauri::command]
 pub fn clear_cache(state: State<'_, crate::AppState>) -> Result<(), String> {
