@@ -24,10 +24,11 @@ pub struct Report {
     pub user_description: Option<String>,
     /// 反馈截图的 COS key 列表（DB 内以 JSON 文本存储；无截图为 None）
     pub screenshot_keys: Option<Vec<String>>,
-    /// 上报时间（ISO 8601）
+    /// 上报时间（RFC 3339，UTC）：依次取关联 Issue 的创建时间、日志包顶层的 timestamp、
+    /// 最后一条日志的时间，都拿不到时等于 downloaded_at（取值逻辑见 services::report_time）
     pub report_time: String,
     /// 日志条目数
     pub log_count: usize,
-    /// 灵鉴下载该日志的时间（ISO 8601）
+    /// 灵鉴下载/导入该日志的时间（RFC 3339，UTC）
     pub downloaded_at: String,
 }

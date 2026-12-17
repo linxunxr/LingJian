@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::models::log_entry::{LogEntry, LogLevel};
@@ -476,6 +476,18 @@ impl Cache {
         })
     }
 
+    /// 指定 Issue 的创建时间（取自 issue_list 缓存；未缓存返回 None）
+    pub fn issue_created_at(&self, issue_number: i32) -> Result<Option<String>, String> {
+        let conn = &self.db.lock().map_err(|e| format!("数据库锁失败: {e}"))?.conn;
+        conn.query_row(
+            "SELECT created_at FROM issue_list WHERE issue_number = ?",
+            params![issue_number],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("查询失败: {e}"))
+    }
+
     /// 各状态的 Issue 缓存计数（问题列表 tab 徽标用）。
     /// open/closed 为实际值，all 为两者之和（库内不存"all"状态）。
     pub fn count_issues_by_state(&self) -> Result<IssueCounts, String> {
@@ -617,6 +629,10 @@ fn init_connection(db_path: &Path) -> Result<Connection, String> {
     // 增量补列：CREATE TABLE IF NOT EXISTS 对已存在的旧表不生效
     add_column_if_missing(&conn, "reports", "app_name", "TEXT")?;
     add_column_if_missing(&conn, "reports", "screenshot_keys", "TEXT")?;
+
+    // 旧库回填上报时间（幂等，说明见文件内）
+    conn.execute_batch(include_str!("../../migrations/003_report_time_backfill.sql"))
+        .map_err(|e| format!("回填上报时间失败: {e}"))?;
 
     Ok(conn)
 }
@@ -1332,5 +1348,63 @@ mod tests {
         assert_eq!(cache.db_path(), a);
         let (items, _) = cache.list_issues("all", 1, 30).unwrap();
         assert_eq!(items.len(), 1);
+    }
+
+    /// 旧库回填上报时间：report_time 等于 downloaded_at 且关联 Issue 已在列表缓存的记录，
+    /// 改用 Issue 创建时间；其余记录不动，重开不重复处理
+    #[test]
+    fn open_backfills_report_time_for_issue_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("legacy3.db");
+
+        // 构造旧版数据：report_time 即下载时刻
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(include_str!("../../migrations/001_init.sql")).unwrap();
+            conn.execute_batch(include_str!("../../migrations/002_issue_list.sql")).unwrap();
+            conn.execute_batch(
+                "INSERT INTO reports (report_id, issue_number, report_time, log_count, downloaded_at)
+                 VALUES ('r-issue', 42, '2026-10-01T08:00:00+00:00', 0, '2026-10-01T08:00:00+00:00'),
+                        ('r-local', NULL, '2026-10-01T08:00:00+00:00', 0, '2026-10-01T08:00:00+00:00'),
+                        ('r-uncached', 7, '2026-10-01T08:00:00+00:00', 0, '2026-10-01T08:00:00+00:00');
+                 INSERT INTO issue_list (issue_number, report_id, state, created_at, fetched_at)
+                 VALUES (42, 'rid-42', 'open', '2026-09-30T02:00:00Z', '2026-10-01T08:00:00Z');",
+            )
+            .unwrap();
+        }
+
+        let cache = Cache::open(&db).unwrap();
+        assert_eq!(
+            cache.get_report("r-issue").unwrap().unwrap().report_time,
+            "2026-09-30T02:00:00Z"
+        );
+        // 本地导入与 Issue 尚未缓存的记录保持原值
+        assert_eq!(
+            cache.get_report("r-local").unwrap().unwrap().report_time,
+            "2026-10-01T08:00:00+00:00"
+        );
+        assert_eq!(
+            cache.get_report("r-uncached").unwrap().unwrap().report_time,
+            "2026-10-01T08:00:00+00:00"
+        );
+        assert_eq!(
+            cache.issue_created_at(42).unwrap().as_deref(),
+            Some("2026-09-30T02:00:00Z")
+        );
+        assert_eq!(cache.issue_created_at(999).unwrap(), None);
+
+        // Issue 后来进入缓存：下次打开时补上；已回填的不再变动
+        cache
+            .upsert_issues(cache.epoch(), &[issue(7, "2026-09-29T02:00:00Z")])
+            .unwrap();
+        cache.reopen(&db).unwrap();
+        assert_eq!(
+            cache.get_report("r-uncached").unwrap().unwrap().report_time,
+            "2026-09-29T02:00:00Z"
+        );
+        assert_eq!(
+            cache.get_report("r-issue").unwrap().unwrap().report_time,
+            "2026-09-30T02:00:00Z"
+        );
     }
 }

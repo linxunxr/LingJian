@@ -55,10 +55,21 @@ pub async fn download_log(
     let epoch = state.cache.epoch();
 
     // 下载 + 解压（IO 密集）
-    let (entries, file_size) =
+    let downloaded =
         downloader::download(&scf_url, &report_id, &api_key, &http, &cache_dir, game_id.as_deref())
             .await?;
+    let downloader::DownloadedLog {
+        entries,
+        file_size,
+        reported_at,
+    } = downloaded;
     let log_count = entries.len();
+
+    // 上报时间优先取关联 Issue 的创建时间：/issue 端点不返回它，从列表缓存里查
+    let issue_created_at = match issue_meta.as_ref().and_then(|m| m.issue_number) {
+        Some(number) => state.cache.issue_created_at(number)?,
+        None => None,
+    };
 
     // 构造 Report 并落库（DB 调用走 spawn_blocking）
     let now = chrono::Utc::now().to_rfc3339();
@@ -73,7 +84,12 @@ pub async fn download_log(
         play_time: issue_meta.as_ref().and_then(|m| m.play_time),
         user_description: issue_meta.as_ref().and_then(|m| m.user_description.clone()),
         screenshot_keys: issue_meta.as_ref().and_then(|m| m.screenshot_keys.clone()),
-        report_time: now.clone(),
+        report_time: crate::services::report_time::resolve(
+            issue_created_at.as_deref(),
+            reported_at.as_deref(),
+            &entries,
+            &now,
+        ),
         log_count,
         downloaded_at: now,
     };

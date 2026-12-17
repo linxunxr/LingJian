@@ -508,7 +508,10 @@ pub async fn sync_and_download(
                 .unwrap_or_else(|| item.report_id.clone());
 
             match downloader::download(scf_url, &report_id, api_key, client, cache_dir, game_id).await {
-                Ok((entries, _size)) => {
+                Ok(log) => {
+                    let downloader::DownloadedLog {
+                        entries, reported_at, ..
+                    } = log;
                     let now = chrono::Utc::now().to_rfc3339();
                     let report = Report {
                         report_id: report_id.clone(),
@@ -534,7 +537,13 @@ pub async fn sync_and_download(
                             .and_then(|s| s.parse::<u64>().ok()),
                         user_description: info.as_ref().and_then(|i| i.user_description.clone()),
                         screenshot_keys: info.as_ref().and_then(|i| i.screenshot_keys.clone()),
-                        report_time: now.clone(),
+                        // 上报时间取列表项自带的 Issue 创建时间
+                        report_time: crate::services::report_time::resolve(
+                            Some(&item.created_at),
+                            reported_at.as_deref(),
+                            &entries,
+                            &now,
+                        ),
                         log_count: entries.len(),
                         downloaded_at: now,
                     };

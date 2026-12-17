@@ -58,15 +58,17 @@ async fn decode_scf_response<T: serde::de::DeserializeOwned>(
 /// SCF 下载端点返回的 gzip 包解压后的 JSON 结构
 ///
 /// 兼容两种顶层格式：
-///   - 包裹对象 `{ "exportedAt": "...", "logs": [...] }`（推荐）
+///   - 包裹对象 `{ "timestamp": "...", "logs": [...] }`（游戏客户端实际格式，
+///     timestamp 为打包上报的时刻，取值见 report_time）
 ///   - 裸数组 `[...]`（部分上游直接 stringify 数组，无包裹）
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum LogPayload {
     Wrapped {
-        #[serde(default)]
-        #[allow(dead_code)]
-        exported_at: Option<String>,
+        /// 客户端打包上报的时刻（ISO 8601），「上报时间」的来源之一。
+        /// 游戏客户端实际发的字段名是 timestamp；早期设计文档里叫 exportedAt，两个都认
+        #[serde(default, rename = "timestamp", alias = "exportedAt")]
+        reported_at: Option<String>,
         logs: Vec<RawLog>,
         /// 主进程落盘日志尾部行（挂机仙途 v0.22.1+ 上报）：渲染内存日志随进程
         /// 重启清零，这里携带的是磁盘上仍存留的记录（含上一次会话的临终日志）
@@ -288,7 +290,25 @@ pub async fn act_on_issue(
 /// - `http`：复用的 reqwest 客户端
 /// - `cache_dir`：缓存目录，命中则跳过下载（离线优先）
 ///
-/// 返回 `(日志条目, gzip 文件字节数)`
+/// 解析后的日志包
+#[derive(Debug)]
+pub struct ParsedLogs {
+    pub entries: Vec<LogEntry>,
+    /// 包裹对象顶层 timestamp（客户端打包上报的时刻，ISO 8601）；裸数组没有
+    pub reported_at: Option<String>,
+}
+
+/// 一次日志下载的结果
+#[derive(Debug)]
+pub struct DownloadedLog {
+    pub entries: Vec<LogEntry>,
+    /// gzip 文件字节数
+    pub file_size: u64,
+    /// 包裹对象顶层 timestamp（客户端打包上报的时刻，ISO 8601）；裸数组没有
+    pub reported_at: Option<String>,
+}
+
+/// 返回 [`DownloadedLog`]：日志条目、gzip 文件字节数与日志包顶层 timestamp
 pub async fn download(
     scf_url: &str,
     report_id: &str,
@@ -296,14 +316,19 @@ pub async fn download(
     http: &reqwest::Client,
     cache_dir: &Path,
     game_id: Option<&str>,
-) -> Result<(Vec<LogEntry>, u64), String> {
+) -> Result<DownloadedLog, String> {
     // 1. 缓存命中优先（离线分析）
     let gz_path = cache_dir.join(format!("{report_id}.gz"));
     if gz_path.exists() {
         let bytes = std::fs::read(&gz_path)
             .map_err(|e| format!("读取缓存失败: {e}"))?;
-        let entries = decode_gzip(&bytes)?;
-        return Ok((entries, bytes.len() as u64));
+        let file_size = bytes.len() as u64;
+        let parsed = decode_gzip(&bytes)?;
+        return Ok(DownloadedLog {
+            entries: parsed.entries,
+            file_size,
+            reported_at: parsed.reported_at,
+        });
     }
 
     // 2. 下载 .gz
@@ -335,8 +360,12 @@ pub async fn download(
     }
 
     // 4. 解压解析
-    let entries = decode_gzip(&bytes)?;
-    Ok((entries, file_size))
+    let parsed = decode_gzip(&bytes)?;
+    Ok(DownloadedLog {
+        entries: parsed.entries,
+        file_size,
+        reported_at: parsed.reported_at,
+    })
 }
 
 /// 截图 COS key 文件名白名单：{reportId}{_N}.png（与 SCF 端点约定一致）
@@ -453,7 +482,7 @@ pub async fn test_endpoint(
 /// 宽容兼容多种上游格式：
 ///   - 顶层：包裹对象 `{logs:[...]}` 或裸数组 `[...]`
 ///   - 字段：tag / category / module 均可作为模块标签
-fn decode_gzip(bytes: &[u8]) -> Result<Vec<LogEntry>, String> {
+fn decode_gzip(bytes: &[u8]) -> Result<ParsedLogs, String> {
     let mut decoder = GzDecoder::new(bytes);
     let mut json_str = String::new();
     decoder
@@ -467,19 +496,26 @@ fn decode_gzip(bytes: &[u8]) -> Result<Vec<LogEntry>, String> {
 ///
 /// 供 SCF 下载流程与本地导入（JSON 格式探测）共用。
 /// 包裹对象携带 `mainLogTail`（主进程落盘尾部行）时，解析并入并去重。
-pub fn parse_json_logs(text: &str) -> Result<Vec<LogEntry>, String> {
+pub fn parse_json_logs(text: &str) -> Result<ParsedLogs, String> {
     let payload: LogPayload =
         serde_json::from_str(text).map_err(|e| format!("JSON 解析失败: {e}"))?;
 
-    let (raw_logs, main_log_tail) = match payload {
-        LogPayload::Wrapped { logs, main_log_tail, .. } => (logs, main_log_tail),
-        LogPayload::Bare(v) => (v, Vec::new()),
+    let (reported_at, raw_logs, main_log_tail) = match payload {
+        LogPayload::Wrapped {
+            reported_at,
+            logs,
+            main_log_tail,
+        } => (reported_at, logs, main_log_tail),
+        LogPayload::Bare(v) => (None, v, Vec::new()),
     };
     let mem: Vec<LogEntry> = raw_logs
         .into_iter()
         .map(RawLog::into_entry)
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(merge_main_log_tail(mem, &main_log_tail))
+    Ok(ParsedLogs {
+        entries: merge_main_log_tail(mem, &main_log_tail),
+        reported_at,
+    })
 }
 
 /// 合并渲染内存日志与主进程落盘尾部
@@ -532,7 +568,7 @@ mod tests {
             {"timestamp":"2026-06-08T14:35:21Z","level":"warn","tag":"战斗","message":"灵气异常"}
         ]}"#;
         let gz = gzip_json(json);
-        let entries = decode_gzip(&gz).unwrap();
+        let entries = decode_gzip(&gz).unwrap().entries;
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].level, LogLevel::Error);
         assert!(entries[0].data.is_some());
@@ -546,7 +582,7 @@ mod tests {
             {"timestamp":"t","level":"INFO","module":"修炼","message":"入定"}
         ]}"#;
         let gz = gzip_json(json);
-        let entries = decode_gzip(&gz).unwrap();
+        let entries = decode_gzip(&gz).unwrap().entries;
         assert_eq!(entries[0].tag, "修炼");
     }
 
@@ -557,7 +593,7 @@ mod tests {
             {"timestamp":"t","level":"FATAL","tag":"崩溃","message":"native crash"}
         ]}"#;
         let gz = gzip_json(json);
-        let entries = decode_gzip(&gz).unwrap();
+        let entries = decode_gzip(&gz).unwrap().entries;
         assert_eq!(entries[0].level, LogLevel::Fatal);
     }
 
@@ -569,7 +605,7 @@ mod tests {
             {"timestamp":"t2","level":"ERROR","tag":"a","message":"y"}
         ]}"#;
         let gz = gzip_json(json);
-        let entries = decode_gzip(&gz).unwrap();
+        let entries = decode_gzip(&gz).unwrap().entries;
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].level, LogLevel::Info);
         assert_eq!(entries[1].level, LogLevel::Error);
@@ -583,7 +619,7 @@ mod tests {
             {"timestamp":"t2","level":"error","category":"网络","message":"请求超时"}
         ]"#;
         let gz = gzip_json(json);
-        let entries = decode_gzip(&gz).unwrap();
+        let entries = decode_gzip(&gz).unwrap().entries;
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].tag, "系统"); // category 回退为 tag
         assert_eq!(entries[0].level, LogLevel::Info);
@@ -598,7 +634,7 @@ mod tests {
             {"timestamp":"t","level":"WARN","category":"资源","message":"加载缓慢"}
         ]}"#;
         let gz = gzip_json(json);
-        let entries = decode_gzip(&gz).unwrap();
+        let entries = decode_gzip(&gz).unwrap().entries;
         assert_eq!(entries[0].tag, "资源");
     }
 
@@ -609,7 +645,7 @@ mod tests {
             {"timestamp":"t","level":"INFO","tag":"TAG","category":"CAT","module":"MOD","message":"m"}
         ]}"#;
         let gz = gzip_json(json);
-        let entries = decode_gzip(&gz).unwrap();
+        let entries = decode_gzip(&gz).unwrap().entries;
         assert_eq!(entries[0].tag, "TAG");
     }
 
@@ -628,7 +664,7 @@ mod tests {
             "[2026-10-05 12:00:20] [WARN ] [战斗] 血量低"
         ]}"#;
         let gz = gzip_json(json);
-        let entries = decode_gzip(&gz).unwrap();
+        let entries = decode_gzip(&gz).unwrap().entries;
         // 5 条原始（1 磁盘独有 + 2 重叠 + 2 内存）去重后 3 条
         assert_eq!(entries.len(), 3);
         // 磁盘独有的历史条目排最前
@@ -647,7 +683,7 @@ mod tests {
             {"timestamp":"t","level":"INFO","tag":"战斗","message":"单条"}
         ]}"#;
         let gz = gzip_json(json);
-        let entries = decode_gzip(&gz).unwrap();
+        let entries = decode_gzip(&gz).unwrap().entries;
         assert_eq!(entries.len(), 1);
     }
 
@@ -658,7 +694,7 @@ mod tests {
             {"timestamp":"t","level":"INFO","tag":"战斗","message":"单条"}
         ],"mainLogTail":["随便一行","another"]}"#;
         let gz = gzip_json(json);
-        let entries = decode_gzip(&gz).unwrap();
+        let entries = decode_gzip(&gz).unwrap().entries;
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].message, "单条");
     }
@@ -667,8 +703,31 @@ mod tests {
     fn decode_empty_logs() {
         // 空数组（合法但无日志）
         let gz = gzip_json("[]");
-        let entries = decode_gzip(&gz).unwrap();
-        assert!(entries.is_empty());
+        let parsed = decode_gzip(&gz).unwrap();
+        assert!(parsed.entries.is_empty());
+        assert_eq!(parsed.reported_at, None); // 裸数组没有顶层 timestamp
+    }
+
+    /// 透出包裹对象顶层的上报时刻：游戏客户端实际发的是 timestamp，
+    /// 早期设计文档里叫 exportedAt，两个都认
+    #[test]
+    fn decode_reads_report_timestamp() {
+        let logs = r#"[{"timestamp":"t","level":"INFO","tag":"战斗","message":"单条"}]"#;
+        let by_timestamp = decode_gzip(&gzip_json(&format!(
+            r#"{{"logs":{logs},"timestamp":"2026-09-02T23:18:22.114Z","appVersion":"0.11.2"}}"#
+        )))
+        .unwrap();
+        assert_eq!(
+            by_timestamp.reported_at.as_deref(),
+            Some("2026-09-02T23:18:22.114Z")
+        );
+        let by_alias =
+            decode_gzip(&gzip_json(&format!(r#"{{"exportedAt":"2026-10-05T04:00:00.000Z","logs":{logs}}}"#)))
+                .unwrap();
+        assert_eq!(
+            by_alias.reported_at.as_deref(),
+            Some("2026-10-05T04:00:00.000Z")
+        );
     }
 
     #[test]
