@@ -1,7 +1,8 @@
 //! 进程内 MCP server（Streamable HTTP）。
 //!
 //! 生命周期随灵鉴应用：setup 时按 settings 拉起，配置变更时重启，应用退出自动结束。
-//! 仅绑定 127.0.0.1，不对外网暴露。
+//! 仅绑定 127.0.0.1，并校验 Host（防 DNS 重绑定）、拒绝带 Origin 的请求，
+//! 可调用方收敛为本机进程；没有逐请求鉴权，本机的其他进程仍可调用。
 
 pub mod dto;
 pub mod handler;
@@ -127,13 +128,27 @@ fn start(app: &tauri::AppHandle, port: u16) -> Result<(), String> {
             .map_err(|e| format!("MCP 端口 {port} 监听失败：{e}"))
     })?;
 
+    // 访问限制。MCP server 没有鉴权，靠下面两道加上「仅绑定 127.0.0.1」把可调用方收敛到
+    // 本机进程；要防的是浏览器里的恶意网页借用户的机器对本机端点发指令：
+    // - Host 白名单是 rmcp 的默认配置（localhost / 127.0.0.1 / ::1），防 DNS 重绑定——
+    //   否则网页把自己的域名解析到 127.0.0.1，就以同源身份绕过了浏览器的跨域限制
+    // - Origin 一律拒绝：MCP 客户端是桌面程序或 CLI，请求不带 Origin，带 Origin 的只会是网页。
+    //   rmcp 的 Origin 校验在 allowed_origins 为空时不生效，所以放一个浏览器永远不会发出的
+    //   来源把校验打开，效果即「带 Origin 即拒绝」（含 Origin: null）
+    let config = rmcp::transport::streamable_http_server::tower::StreamableHttpServerConfig::default()
+        .with_allowed_origins(["lingjian://mcp-clients-only"]);
+    debug_assert!(
+        !config.allowed_hosts.is_empty(),
+        "rmcp 的默认 Host 白名单变了，MCP server 将失去 DNS 重绑定防护"
+    );
+
     let service =
         rmcp::transport::streamable_http_server::tower::StreamableHttpService::new(
             move || Ok(LingjianServer::new(app.clone())),
             std::sync::Arc::new(
                 rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default(),
             ),
-            rmcp::transport::streamable_http_server::tower::StreamableHttpServerConfig::default(),
+            config,
         );
     let router = axum::Router::new().route_service("/mcp", service);
 
