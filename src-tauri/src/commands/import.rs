@@ -1,7 +1,6 @@
 use flate2::read::DeflateDecoder;
 use flate2::read::GzDecoder;
 use serde::Serialize;
-use std::io::Read;
 use std::path::Path;
 use tauri::{async_runtime::spawn_blocking, State};
 
@@ -24,6 +23,9 @@ pub struct ImportResult {
     pub app_name: Option<String>,
 }
 
+/// 本地导入文件的体积上限（解压前）。真 zip 归档等不支持的格式请先解压出日志再导入
+const MAX_IMPORT_BYTES: u64 = 200 * 1024 * 1024;
+
 /// 导入本地日志文件：读取 → 压缩探测解压 → 格式探测解析 → 入库
 ///
 /// 支持三种输入：
@@ -44,6 +46,13 @@ pub async fn import_log_file(
         return Err("路径是目录，请选择日志文件（可多选后逐个导入）".to_string());
     }
     let file_size = meta.len();
+    if file_size > MAX_IMPORT_BYTES {
+        return Err(format!(
+            "文件过大（{} MB），本地导入上限为 {} MB",
+            file_size / 1024 / 1024,
+            MAX_IMPORT_BYTES / 1024 / 1024
+        ));
+    }
 
     // 解析是耗时步骤：绑定到开始时的库，期间切了游戏就不落库
     let epoch = state.cache.epoch();
@@ -102,7 +111,8 @@ pub async fn import_log_file(
     })
 }
 
-/// 按魔数探测压缩格式并解压为文本；非压缩则按 UTF-8 有损转字符串
+/// 按魔数探测压缩格式并解压为文本；非压缩则按 UTF-8 有损转字符串。
+/// 解压结果受 `downloader::MAX_DECOMPRESSED_BYTES` 限制。
 ///
 /// - gzip：RFC 1952，魔数 `1f 8b`
 /// - zlib：RFC 1950（huanyinfeng/logger compressTo 产物），首字节 CMF=0x78
@@ -110,25 +120,22 @@ pub async fn import_log_file(
 ///   低 4 位为 8 的组合，为避免误判仅认常见档位 0x08/0x18/0x28/../0x78/0x98）
 fn decode_to_text(bytes: &[u8]) -> Result<String, String> {
     if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
-        let mut out = String::new();
-        GzDecoder::new(bytes)
-            .read_to_string(&mut out)
-            .map_err(|e| format!("gzip 解压失败: {e}"))?;
-        return Ok(out);
+        return downloader::inflate_text(GzDecoder::new(bytes));
     }
     // zlib CMF/FLG：((CMF << 8) + FLG) % 31 == 0 且 (CMF & 0x0f) == 8
     if bytes.len() >= 2 {
         let cmf = bytes[0];
         let flg = bytes[1];
         if cmf & 0x0f == 8 && ((cmf as u16) << 8 | flg as u16) % 31 == 0 {
-            let mut out = String::new();
-            DeflateDecoder::new(&bytes[2..])
-                .read_to_string(&mut out)
-                .map_err(|_| {
+            return downloader::inflate_text(DeflateDecoder::new(&bytes[2..])).map_err(|e| {
+                // 解压本身的错误换成更具体的指引；体积超限的提示原样保留
+                if e.starts_with("解压失败") {
                     "zlib 解压失败：文件可能不是 zlib 单流（真 zip 归档请先解压出其中的日志文件再导入）"
                         .to_string()
-                })?;
-            return Ok(out);
+                } else {
+                    e
+                }
+            });
         }
     }
     Ok(String::from_utf8_lossy(bytes).into_owned())

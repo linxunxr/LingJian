@@ -174,7 +174,14 @@ pub fn parse_issue_input(input: &str) -> Result<ParsedIssue, String> {
 
 /// 判断输入是否为纯 reportId（UUID 形式）
 pub fn is_report_id(input: &str) -> bool {
-    uuid_re().is_match(input.trim())
+    is_valid_report_id(input.trim())
+}
+
+/// 严格的 UUID 校验（8-4-4-4-12 连字符形式）。reportId 会被拼进缓存文件名，
+/// 下载前必须过这一道白名单；比 `uuid::Uuid::parse_str` 严——后者还接受
+/// `urn:uuid:…`、花括号等写法，不适合当文件名。
+pub fn is_valid_report_id(s: &str) -> bool {
+    uuid_re().is_match(s)
 }
 
 #[cfg(test)]
@@ -215,5 +222,23 @@ mod tests {
         assert!(is_report_id("550e8400-e29b-41d4-a716-446655440000"));
         assert!(!is_report_id("42"));
         assert!(!is_report_id("https://github.com/x/y/issues/1"));
+    }
+
+    /// 会被拼进缓存文件名的 reportId 只放行严格的连字符 UUID
+    #[test]
+    fn valid_report_id_rejects_path_shaped_input() {
+        assert!(is_valid_report_id("550e8400-e29b-41d4-a716-446655440000"));
+        assert!(is_valid_report_id("550E8400-E29B-41D4-A716-446655440000"));
+        for bad in [
+            "../../etc/passwd",
+            "550e8400-e29b-41d4-a716-446655440000.gz",
+            "550e8400e29b41d4a716446655440000",
+            "urn:uuid:550e8400-e29b-41d4-a716-446655440000",
+            "{550e8400-e29b-41d4-a716-446655440000}",
+            "",
+            " 550e8400-e29b-41d4-a716-446655440000",
+        ] {
+            assert!(!is_valid_report_id(bad), "{bad} 不应通过校验");
+        }
     }
 }

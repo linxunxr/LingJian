@@ -7,8 +7,44 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::models::log_entry::{LogEntry, LogLevel};
-use crate::services::github::{IssueActionResponse, IssueInfo, IssueList};
+use crate::services::github::{
+    self, IssueActionResponse, IssueInfo, IssueList,
+};
 use crate::services::text_log;
+
+/// 单个日志包的体积上限（压缩后）。真实上报包压缩后中位数约 70 KB、解压后最大不到
+/// 1 MB，这里留出两个数量级以上的余量；上限防的是被篡改的端点或压缩炸弹把内存吃光。
+const MAX_PACKAGE_BYTES: usize = 50 * 1024 * 1024;
+/// 解压后的文本上限（SCF 下载与本地导入共用）
+pub const MAX_DECOMPRESSED_BYTES: usize = 200 * 1024 * 1024;
+/// 单张反馈截图上限（正常在几 MB 以内）
+const MAX_SCREENSHOT_BYTES: usize = 20 * 1024 * 1024;
+
+/// 读取响应体并限制体积：先看 Content-Length，再按块累计，超限即报错而不是整个读进内存
+async fn read_body_limited(
+    mut resp: reqwest::Response,
+    max: usize,
+    what: &str,
+) -> Result<Vec<u8>, String> {
+    if let Some(len) = resp.content_length() {
+        if len as usize > max {
+            return Err(format!("{what}过大（{len} 字节），超过上限，已中止"));
+        }
+    }
+    let mut body = Vec::new();
+    loop {
+        let chunk = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("读取响应体失败: {e}"))?;
+        let Some(chunk) = chunk else { break };
+        if body.len() + chunk.len() > max {
+            return Err(format!("{what}超过上限，已中止"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
 
 /// 将 SCF 响应反序列化为 T，失败时把响应原文带进错误信息，便于诊断。
 ///
@@ -317,6 +353,13 @@ pub async fn download(
     cache_dir: &Path,
     game_id: Option<&str>,
 ) -> Result<DownloadedLog, String> {
+    // reportId 会被拼进缓存文件名，先按 UUID 白名单校验：
+    // 否则 `../` 之类的内容能把缓存写到缓存目录之外（SCF 端同样只放行 UUID）
+    let report_id = report_id.trim();
+    if !github::is_valid_report_id(report_id) {
+        return Err(format!("上报编号不是合法的 UUID: {report_id}"));
+    }
+
     // 1. 缓存命中优先（离线分析）
     let gz_path = cache_dir.join(format!("{report_id}.gz"));
     if gz_path.exists() {
@@ -346,10 +389,7 @@ pub async fn download(
         return Err(format!("下载失败 {status}: {text}"));
     }
 
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("读取响应体失败: {e}"))?;
+    let bytes = read_body_limited(resp, MAX_PACKAGE_BYTES, "日志包").await?;
     let file_size = bytes.len() as u64;
 
     // 3. 落盘缓存（失败不阻断本次分析）
@@ -424,11 +464,7 @@ pub async fn fetch_screenshot_bytes(
         return Err(format!("截图下载失败 {status}: {text}"));
     }
 
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("读取截图响应失败: {e}"))?
-        .to_vec();
+    let bytes = read_body_limited(resp, MAX_SCREENSHOT_BYTES, "截图").await?;
 
     // 落盘缓存（失败不阻断本次展示）
     if let Some(parent) = local.parent() {
@@ -483,13 +519,30 @@ pub async fn test_endpoint(
 ///   - 顶层：包裹对象 `{logs:[...]}` 或裸数组 `[...]`
 ///   - 字段：tag / category / module 均可作为模块标签
 fn decode_gzip(bytes: &[u8]) -> Result<ParsedLogs, String> {
-    let mut decoder = GzDecoder::new(bytes);
-    let mut json_str = String::new();
-    decoder
-        .read_to_string(&mut json_str)
-        .map_err(|e| format!("gzip 解压失败: {e}"))?;
-
+    let json_str = inflate_text(GzDecoder::new(bytes))?;
     parse_json_logs(&json_str)
+}
+
+/// 解压并按 UTF-8 解码为文本，解压结果超过 [`MAX_DECOMPRESSED_BYTES`] 即报错——
+/// 几十 KB 的压缩炸弹不该把进程内存吃光。SCF 下载的 gzip 包与本地导入共用。
+pub fn inflate_text(reader: impl Read) -> Result<String, String> {
+    inflate_text_limited(reader, MAX_DECOMPRESSED_BYTES)
+}
+
+fn inflate_text_limited(reader: impl Read, max: usize) -> Result<String, String> {
+    // 多读 1 字节用来判断「恰好达到上限」还是「超过上限」
+    let mut out = Vec::new();
+    reader
+        .take(max as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| format!("解压失败: {e}"))?;
+    if out.len() > max {
+        return Err(format!(
+            "日志解压后超过 {} MB，已中止",
+            max / 1024 / 1024
+        ));
+    }
+    String::from_utf8(out).map_err(|_| "日志不是合法的 UTF-8 文本".to_string())
 }
 
 /// 解析 JSON 文本（gzip 解压后或本地 JSON 日志）为日志条目
@@ -728,6 +781,25 @@ mod tests {
             by_alias.reported_at.as_deref(),
             Some("2026-10-05T04:00:00.000Z")
         );
+    }
+
+    /// 解压结果超过上限即中止：几十 KB 的压缩炸弹不该把进程内存吃光
+    #[test]
+    fn inflate_respects_limit() {
+        let raw = vec![b'x'; 5000];
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&raw).unwrap();
+        let gz = enc.finish().unwrap();
+
+        // 恰好等于上限：放行
+        assert_eq!(inflate_text_limited(GzDecoder::new(&gz[..]), 5000).unwrap().len(), 5000);
+        // 差一字节：拒绝；只允许读出十几字节时同样在读满时即停
+        assert!(inflate_text_limited(GzDecoder::new(&gz[..]), 4999)
+            .unwrap_err()
+            .contains("解压后超过"));
+        assert!(inflate_text_limited(GzDecoder::new(&gz[..]), 10)
+            .unwrap_err()
+            .contains("解压后超过"));
     }
 
     #[test]
