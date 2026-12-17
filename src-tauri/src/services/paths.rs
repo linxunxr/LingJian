@@ -71,6 +71,16 @@ pub fn change_data_dir(fallback_dir: &Path, new_dir: &Path) -> Result<PathBuf, S
         })
         .unwrap_or_else(|| resolve_data_dir(fallback_dir));
 
+    // 新目录落在当前数据目录内部时不能迁移：migrate_dir 边遍历源目录边往目标里写，
+    // 而目标就在源里面，每写一层就给自己造出一个新的子目录，无限递归到栈溢出——
+    // 在目录选择框里选个数据目录下新建的文件夹就能把应用弄崩
+    if is_strictly_inside(&old_dir, new_dir) {
+        return Err(format!(
+            "新目录不能在当前数据目录之内：{}",
+            old_dir.display()
+        ));
+    }
+
     // 迁移内容（db + cache/*.gz），逐项复制，已存在的目标跳过
     if old_dir != new_dir {
         migrate_dir(&old_dir, new_dir)?;
@@ -78,6 +88,15 @@ pub fn change_data_dir(fallback_dir: &Path, new_dir: &Path) -> Result<PathBuf, S
 
     persist_marker(&marker_path, new_dir);
     Ok(new_dir.to_path_buf())
+}
+
+/// `child` 是否严格位于 `parent` 目录内部（二者是同一目录时为 false）。
+/// 比较前都取规范路径，避开 `..`、符号链接与大小写写法上的差异；取不到规范路径时按「不在内部」处理。
+fn is_strictly_inside(parent: &Path, child: &Path) -> bool {
+    match (parent.canonicalize(), child.canonicalize()) {
+        (Ok(parent), Ok(child)) => child.starts_with(&parent) && child != parent,
+        _ => false,
+    }
 }
 
 /// 历史单游戏库 / 默认 profile 的库文件名
@@ -184,12 +203,22 @@ fn persist_marker(marker_path: &Path, data_dir: &Path) {
 
 /// 递归迁移目录内容（复制，不删除源）
 fn migrate_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    // change_data_dir 已经拦住「目标在源目录内部」，这里是最后一道防线：
+    // 目标根目录若恰好出现在被遍历的源目录里，跳过它，不让复制给自己喂料
+    let dst_root = fs::canonicalize(dst).unwrap_or_else(|_| dst.to_path_buf());
+    migrate_dir_inner(src, dst, &dst_root)
+}
+
+fn migrate_dir_inner(src: &Path, dst: &Path, dst_root: &Path) -> Result<(), String> {
     if !src.is_dir() {
         return Ok(());
     }
     for entry in fs::read_dir(src).map_err(|e| format!("读取源目录失败: {e}"))? {
         let entry = entry.map_err(|e| format!("读取条目失败: {e}"))?;
         let from = entry.path();
+        if fs::canonicalize(&from).is_ok_and(|canonical| canonical == dst_root) {
+            continue;
+        }
         let name = entry.file_name();
         let to = dst.join(&name);
         let ft = entry
@@ -197,7 +226,7 @@ fn migrate_dir(src: &Path, dst: &Path) -> Result<(), String> {
             .map_err(|e| format!("读取类型失败: {e}"))?;
         if ft.is_dir() {
             fs::create_dir_all(&to).map_err(|e| format!("创建子目录失败: {e}"))?;
-            migrate_dir(&from, &to)?;
+            migrate_dir_inner(&from, &to, dst_root)?;
         } else {
             // 目标已存在则跳过，避免覆盖用户已有数据
             if !to.exists() {
@@ -339,6 +368,58 @@ mod tests {
         assert_eq!(result, new);
         assert!(new.join("lingjian.db").exists());
         assert!(new.join("cache").join("abc.gz").exists());
+    }
+
+    #[test]
+    fn change_dir_rejects_directory_inside_current_data_dir() {
+        let tmp = tempdir().unwrap();
+        let fallback = tmp.path().to_path_buf();
+        let old = fallback.join("old");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("lingjian.db"), b"db content").unwrap();
+        let marker = fallback.join(MARKER_FILENAME);
+        fs::write(&marker, old.to_str().unwrap()).unwrap();
+
+        // 直接子目录与更深的子目录都要拦住：放行的话迁移会递归到栈溢出
+        for nested in [old.join("sub"), old.join("a").join("b")] {
+            let err = change_data_dir(&fallback, &nested).unwrap_err();
+            assert!(err.contains("不能在当前数据目录之内"), "{err}");
+        }
+        // 标记没被改写，也没有长出嵌套目录
+        assert_eq!(fs::read_to_string(&marker).unwrap(), old.to_str().unwrap());
+        assert!(!old.join("sub").join("sub").exists());
+        assert!(!old.join("a").join("b").join("b").exists());
+    }
+
+    #[test]
+    fn change_dir_to_same_directory_keeps_working() {
+        let tmp = tempdir().unwrap();
+        let fallback = tmp.path().to_path_buf();
+        let old = fallback.join("old");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("lingjian.db"), b"db content").unwrap();
+        fs::write(fallback.join(MARKER_FILENAME), old.to_str().unwrap()).unwrap();
+
+        // 选回当前目录等于没改：不报错，数据原样保留
+        let result = change_data_dir(&fallback, &old).unwrap();
+        assert_eq!(result, old);
+        assert_eq!(fs::read(old.join("lingjian.db")).unwrap(), b"db content");
+    }
+
+    #[test]
+    fn migrate_dir_skips_destination_inside_source() {
+        // 最后一道防线：绕过 change_data_dir 的检查直接调用，也不会把自己复制给自己
+        let tmp = tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.txt"), b"a").unwrap();
+        let dst = src.join("dst");
+        fs::create_dir_all(&dst).unwrap();
+
+        migrate_dir(&src, &dst).unwrap();
+
+        assert!(dst.join("a.txt").exists());
+        assert!(!dst.join("dst").exists());
     }
 
     #[test]
