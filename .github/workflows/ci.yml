@@ -1,7 +1,8 @@
 name: Test
 
-# 分支级测试：push / PR 到 master 时跑后端单测 + 前端单测 + 类型检查与构建。
+# 分支级检查：push / PR 到 master 时跑后端格式与静态检查 + 后端单测 + 前端单测 + 类型检查与构建。
 # 为 PR 合并提供检查依据（release.yml 仅 tag 触发，不覆盖日常分支）。
+# clippy 用 -D warnings：本地 cargo clippy --lib 有输出就过不了这里，提交前先跑一遍。
 on:
   push:
     branches: [master]
@@ -32,6 +33,14 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+
+      - name: Rust 代码格式
+        working-directory: src-tauri
+        run: cargo fmt --check
+
+      - name: Rust 静态检查
+        working-directory: src-tauri
+        run: cargo clippy --lib -- -D warnings
 
       - name: Rust 单元测试
         working-directory: src-tauri
