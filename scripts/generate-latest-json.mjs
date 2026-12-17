@@ -20,8 +20,8 @@
  *                          API 提交到仓库根作为 latest.json，国内主更新源；
  *                          Gitee 无 latest/download 固定地址，故走仓库文件）
  *   两份清单除 platforms.*.url 外完全一致（版本、签名、notes 同源生成）。
- *   （腾讯云 COS 已于 v0.2.4 退役；桶保留至存量用户经 COS latest.json
- *    升级到 v0.2.3+ 后在控制台销毁）
+ *   （腾讯云 COS 已于 v0.3.0 退役；v0.2.2 及更早的客户端只有 COS 单端点，
+ *    桶保留至存量用户经 COS latest.json 升级后再销毁）
  *
  * 用法: node scripts/generate-latest-json.mjs <path/to/dist-dir> <version>
  *
@@ -29,7 +29,7 @@
  *   <path/to/dist-dir>  gh release download 的产物目录（含安装包与 .sig）
  *   <version>           版本号，与 tag 一致，如 v0.1.0
  *
- * 产物：在 dist-dir 下生成 latest.json
+ * 产物：在 dist-dir 下生成 latest.github.json 与 latest.gitee.json
  */
 import { readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -174,7 +174,7 @@ if (existsSync(CHANGELOG_PATH)) {
 // 3. 拼装并写入双清单
 //    先构建带 githubUrl/giteeUrl 的内部结构，再分别导出两份：
 //    GitHub 版 url 取 .githubUrl，Gitee 版 url 取 .giteeUrl
-//    （COS 已于 v0.2.4 退役，不再生成 COS 清单）
+//    （COS 已于 v0.3.0 退役，不再生成 COS 清单）
 const makeManifest = (urlKey) => ({
   version: bareVersion,
   notes,

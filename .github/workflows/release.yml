@@ -1,10 +1,10 @@
 name: Release
 
 # 推送 v* 格式的 tag 时触发发布。
-# 仓库为公开，分发链路（v0.2.4 起，COS 已退役）：
-#   构建 → 发 GitHub Release（产物留档 + 第二更新源）→ 同步 Gitee（国内主更新源）。
-#   客户端 updater 端点顺序：Gitee → GitHub（v0.2.3 仍含 COS 末位，桶保留至存量用户迁移完）。
-# 更新日志由 inject-changelog.mjs 从 CHANGELOG.md 提取，写入 latest.json 的 notes 字段。
+# 仓库为公开，分发链路（v0.3.0 起，COS 已退役）：
+#   构建 → 发 GitHub Release（产物留档 + 兜底更新源）→ 同步 Gitee（国内主更新源）。
+#   客户端 updater 端点顺序：Gitee → GitHub（v0.2.3 及更早版本的端点表里还有 COS）。
+# 更新日志由 scripts/generate-latest-json.mjs 从 CHANGELOG.md 提取，写入 latest.json 的 notes 字段。
 on:
   push:
     tags:
@@ -114,7 +114,7 @@ jobs:
           gh release upload "${{ github.ref_name }}" gh-manifest/latest.json \
             --repo linxunxr/LingJian --clobber
 
-  # 同步发行版与更新清单到 Gitee（国内镜像 + updater 第二端点）
+  # 同步发行版与更新清单到 Gitee（国内镜像 + updater 首选端点）
   #   - 发行版：tag + changelog + 安装包附件（API 创建 + attach_files 上传）
   #   - 更新清单：先降级后升级——
   #     1. 先提交 GitHub-URL 清单（latest.github.json）：此刻附件必然未传，
